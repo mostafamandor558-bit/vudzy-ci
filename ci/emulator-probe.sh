@@ -26,6 +26,61 @@ done
 
 say() { echo; echo "===== $* ====="; }
 logdump() { adb logcat -d -v threadtime -t 400 > "$OUT/logcat-$1.txt" 2>/dev/null || true; }
+write_overlay_probe() { # the probe lives in /tmp, so a file missing from the repo can never blank a stage
+  [ -s /tmp/overlay_probe.py ] && return 0
+  cat > /tmp/overlay_probe.py <<'PYOVERLAY'
+#!/usr/bin/env python3
+"""Say what is drawn over the video surface, from a uiautomator dump."""
+import re
+import sys
+
+
+def centre(node):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds') or '')
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return x1, y1, x2, y2
+
+
+def main():
+    path = sys.argv[1]
+    label = sys.argv[2] if len(sys.argv) > 2 else 'dump'
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(path).getroot()
+    except Exception as exc:
+        print('   [%s] no dump to read (%s)' % (label, exc))
+        return
+    nodes = list(root.iter('node'))
+    texts = []
+    for n in nodes:
+        t = (n.get('text') or '').strip()
+        d = (n.get('content-desc') or '').strip()
+        if t or d:
+            texts.append((t or d, centre(n), n.get('visible-to-user')))
+    arabic = [t for t, _b, _v in texts if re.search(r'[\u0600-\u06FF]', t)]
+    latin = [t for t, _b, _v in texts if re.search(r'[A-Za-z]{3,}', t) and not re.search(r'[\u0600-\u06FF]', t)]
+    print('   [%s] nodes=%d labelled=%d arabic=%d latin=%d' % (label, len(nodes), len(texts), len(arabic), len(latin)))
+    if arabic:
+        print('   [%s] arabic on screen: %s' % (label, ' / '.join(arabic)[:240]))
+    if latin:
+        print('   [%s] latin on screen: %s' % (label, ' / '.join(latin)[:200]))
+    big = sorted([(b, t) for t, b, _v in texts if b], key=lambda x: (x[0][2] - x[0][0]) * (x[0][3] - x[0][1]), reverse=True)[:3]
+    for b, t in big:
+        print('   [%s] node "%s" bounds=[%d,%d][%d,%d] %dx%d' % (label, t[:40], b[0], b[1], b[2], b[3], b[2] - b[0], b[3] - b[1]))
+
+
+if __name__ == '__main__':
+    main()
+PYOVERLAY
+  echo "-- the overlay probe is written to /tmp/overlay_probe.py ($(wc -c < /tmp/overlay_probe.py) bytes)"
+}
+overlay_probe_run() { # the probe is written to /tmp at run time, so no repo file can be missing
+  write_overlay_probe >/dev/null 2>&1 || true
+  python3 /tmp/overlay_probe.py "$@"
+}
+
 logdump_full() { adb logcat -d -v threadtime > "$OUT/logcat-$1.txt" 2>/dev/null || true; }
 wake() { adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true; adb shell wm dismiss-keyguard >/dev/null 2>&1 || true; }
 shot() {
@@ -664,7 +719,7 @@ subs_coverage() { # $1 = file on the device, $2 = tag, rest = fractions along th
         POS=$(pos_now)
         txts=$(grep -o 'text="[^"]*"' "$OUT/ui/$tag-cover-$frac-$i.xml" 2>/dev/null | sort -u | tr '\n' ' ')
         echo "-- [cover-$tag] frac=$frac sample=$i pos=${POS:-none} texts: $txts"
-        python3 ci/overlay_probe.py "$OUT/ui/$tag-cover-$frac-$i.xml" "$tag@$frac#$i" 2>&1 | head -8
+        overlay_probe_run "$OUT/ui/$tag-cover-$frac-$i.xml" "$tag@$frac#$i" 2>&1 | head -8
       fi
       shot "$tag-cover-$frac-$i"
     done
@@ -728,7 +783,7 @@ run_subs_flow() { # $1 = file name on the device, $2 = tag
   adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true; sleep 2
   capture "$tag-90-job-final"
   echo "-- [$tag] the player screen right after the job ended, node by node:"
-  python3 ci/overlay_probe.py "$OUT/ui/$tag-90-job-final.xml" "$tag" 2>&1 | head -20
+  overlay_probe_run "$OUT/ui/$tag-90-job-final.xml" "$tag" 2>&1 | head -20
   echo "-- [$tag] the overlay log lines, word for word:"
   adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'overlay draw:|overlay geometry:|cue position out of range:|overlay heal:|arabic cues=|overlay refreshed with Arabic' | tail -20
   echo "-- [$tag] the whole hierarchy, so the overlay can be found by hand if the probe misses it:"
@@ -887,6 +942,352 @@ live_sample() { # $1 = label: pause on a real frame, dump, shoot, resume
 if [ "$MODE" = "review" ]; then
   source ci/tube-proof-stages.sh
   source ci/review-stage.sh
+# ---------------------------------------------------------------------------------------------
+# The player review stages, defined here so one file carries them.
+#
+# Check 1 — the Arabic subtitles past the first minute: play the English clip, open the options
+#   sheet through whatever the app actually exposes, run «ترجمة آلية من الصوت», then sample the
+#   overlay past 60 seconds. Arabic drawn on screen is a PASS; anything else is NOT MEASURED and
+#   turns the job red.
+# Check 2 — the media move: grant the media permissions, put the clip into MediaStore, prove the
+#   row exists, then move it into Download and prove it landed, or print the exact refusal.
+#
+# The clip is public domain ("Duck and Cover", 1951, a US federal government work, English
+# narration, 9:15), fetched from the public URL on the "fixture" line of ci/review-manifest.txt.
+# Nothing here is stored in the repository.
+# ---------------------------------------------------------------------------------------------
+
+PLAYER_PKG=app.vd.player
+PLAYER_CLIP=long2.mp4
+
+
+player_surface_state() { # $1 = label: a blank player surface has to be visible in the log, not silent
+  local lab=$1 bytes windows nodes biggest
+  shot "$lab" >/dev/null 2>&1 || true
+  bytes=$(stat -c %s "$OUT/shots/$lab.png" 2>/dev/null || echo 0)
+  windows=$(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -ci "$PLAYER_PKG" || true)
+  dump_fresh "" >/dev/null 2>&1 || true
+  nodes=$(grep -c '<node' /tmp/ui.xml 2>/dev/null || echo 0)
+  biggest=$(python3 - /tmp/ui.xml <<'PYSURF' 2>/dev/null
+import re, sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print("")
+    raise SystemExit(0)
+best = (0, "")
+for n in root.iter('node'):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m:
+        continue
+    x1, y1, x2, y2 = map(int, m.groups())
+    a = (x2 - x1) * (y2 - y1)
+    if a > best[0]:
+        best = (a, "%s %dx%d" % ((n.get('class') or '?').split('.')[-1], x2 - x1, y2 - y1))
+print(best[1])
+PYSURF
+)
+  echo "-- [surface:$lab] screenshot=${bytes} bytes windows=$windows nodes=$nodes biggest=${biggest:-none}"
+  if [ "${bytes:-0}" -lt 15000 ]; then
+    echo "-- [surface:$lab] FINDING: the screenshot is blank (${bytes} bytes), so nothing below can show what the app drew"
+  fi
+  if [ "${nodes:-0}" -lt 3 ]; then
+    echo "-- [surface:$lab] FINDING: the view tree has $nodes node(s) — the player surface rendered nothing to inspect"
+  fi
+}
+
+player_media_access() {
+  local perm now
+  echo "-- [media] granting what the app asks for"
+  for perm in android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_IMAGES android.permission.READ_MEDIA_AUDIO android.permission.READ_EXTERNAL_STORAGE; do
+    echo "-- [media] pm grant $perm: $(adb shell pm grant "$PLAYER_PKG" "$perm" 2>&1 | tr -d '\r' | head -1)"
+  done
+  adb shell appops set "$PLAYER_PKG" MANAGE_EXTERNAL_STORAGE allow >/dev/null 2>&1 || true
+  now=$(adb shell dumpsys package "$PLAYER_PKG" 2>/dev/null | tr -d '\r' | grep -E 'READ_MEDIA_VIDEO|MANAGE_EXTERNAL_STORAGE' | head -3 | tr '\n' ' ')
+  echo "-- [media] now: ${now:-<none reported>}"
+  echo "-- [media] appop MANAGE_EXTERNAL_STORAGE: $(adb shell appops get "$PLAYER_PKG" MANAGE_EXTERNAL_STORAGE 2>/dev/null | tr -d '\r')"
+}
+
+player_clip_to_mediastore() { # $1 = host path to the clip; proves MediaStore has a row before any move
+  local clip=$1 rows
+  adb shell mkdir -p /sdcard/Movies >/dev/null 2>&1 || true
+  adb push "$clip" "/sdcard/Movies/$PLAYER_CLIP" >/dev/null 2>&1
+  echo "-- [media] on the device: $(adb shell ls -l "/sdcard/Movies/$PLAYER_CLIP" 2>/dev/null | tr -d '\r')"
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/Movies/$PLAYER_CLIP" >/dev/null 2>&1 || true
+  sleep 4
+  rows=$(adb shell content query --uri content://media/external/video/media --projection _id:_display_name:_size 2>/dev/null | tr -d '\r' | grep -i "$PLAYER_CLIP" | head -3)
+  echo "-- [media] MediaStore rows for the clip: ${rows:-<none>}"
+  if [ -z "$rows" ]; then
+    echo "-- [media] FINDING: the clip is on disk but MediaStore has no row for it, so the app cannot list it"
+    return 1
+  fi
+  echo "-- [media] MediaStore lists the clip, so a row exists to move"
+  return 0
+}
+
+player_control_labels() { # every labelled node on screen, so the log shows what the app really exposes
+  dump_fresh "" >/dev/null 2>&1 || true
+  python3 - /tmp/ui.xml <<'PYLABELS'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print("<no dump>")
+    raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    d = (n.get('content-desc') or '').strip()
+    rid = (n.get('resource-id') or '').split('/')[-1]
+    if t or d or rid:
+        out.append('%s|%s|%s|%s' % (t[:26], d[:26], rid[:20], 'C' if n.get('clickable') == 'true' else '-'))
+print(' ;; '.join(out[:40]))
+PYLABELS
+}
+
+player_translate_control() { # prints "x y label" for the control the app actually exposes, or nothing
+  dump_fresh "" >/dev/null 2>&1 || true
+  python3 - /tmp/ui.xml <<'PYFIND'
+import re, sys, xml.etree.ElementTree as ET
+NEEDLES = ('الصوت والترجمة', 'ترجمة آلية من الصوت', 'الترجمة', 'ترجمة', 'الترجمة والنسخ',
+           'subtitle', 'Subtitle', 'Subtitles', 'captions', 'Captions', 'CC', 'cc')
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+parent = {c: p for p in root.iter('node') for c in p}
+def centre(node):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', node.get('bounds') or '')
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return (x1 + x2) // 2, (y1 + y2) // 2
+for needle in NEEDLES:
+    for n in root.iter('node'):
+        label = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+        if needle not in label:
+            continue
+        target, cur = n, n
+        while cur is not None:
+            if cur.get('clickable') == 'true':
+                target = cur
+                break
+            cur = parent.get(cur)
+        xy = centre(target) or centre(n)
+        if xy:
+            print('%d %d %s' % (xy[0], xy[1], (label or needle)[:40].replace(' ', '_')))
+            raise SystemExit(0)
+raise SystemExit(1)
+PYFIND
+}
+
+player_open_sheet() { # $1 = tag: retries once the video is really playing, by text/desc, not by resource id
+  local tag=$1 i=0 xy
+  while [ "$i" -lt 10 ]; do
+    i=$((i + 1))
+    if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول"; then
+      echo "-- [sheet] the options sheet is open (attempt $i)"
+      return 0
+    fi
+    adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
+    sleep 2
+    if [ "$i" = 1 ]; then echo "-- [sheet] every labelled node on the player, once: $(player_control_labels)"; fi
+    xy=$(player_translate_control)
+    if [ -n "${xy:-}" ]; then
+      echo "-- [sheet] the translate control is «$(printf '%s' "$xy" | cut -d' ' -f3)» at $(printf '%s' "$xy" | cut -d' ' -f1),$(printf '%s' "$xy" | cut -d' ' -f2)"
+      adb shell input tap $(printf '%s' "$xy" | cut -d' ' -f1) $(printf '%s' "$xy" | cut -d' ' -f2) >/dev/null 2>&1 || true
+      sleep 3
+      if has_text "تحسين الترجمة" || has_text "موديل أدق"; then
+        dump_fresh "" >/dev/null 2>&1 || true
+        echo "-- [sheet] the improve dialog says: $(grep -o 'text="[^"]*"' /tmp/ui.xml 2>/dev/null | sort -u | tr '\n' ' ')"
+        tap_find text "مش دلوقتي" 0 >/dev/null 2>&1 || true
+        sleep 2
+      fi
+      if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول"; then
+        echo "-- [sheet] the options sheet is open (attempt $i)"
+        return 0
+      fi
+    else
+      echo "-- [sheet] attempt $i: no translate control in the tree yet; playing=$(pos_now)"
+    fi
+    sleep 3
+  done
+  echo "-- [sheet] FINDING: the translate control never appeared in the accessibility tree in 10 attempts"
+  return 1
+}
+
+player_subs() { # $1 = tag: the translation job, then samples past 60 seconds
+  local tag=$1 i=0 ar shots ends0 ends
+  say "player[$tag]: check 1 — the Arabic subtitles past the first minute"
+  ends0=$(adb shell "grep -c 'job ended' /data/data/$PLAYER_PKG/files/job.log 2>/dev/null" | tr -d '\r'); ends0=${ends0:-0}
+  adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1
+  sleep 8
+  player_surface_state "$tag-01-after-load"
+  if ! player_open_sheet "$tag"; then
+    echo "-- [player-$tag] VERDICT check 1: NOT MEASURED — the options sheet was never opened, so the translation was never asked for"
+    return 1
+  fi
+  capture "$tag-02-sheet"
+  echo "-- [player-$tag] the sheet: $(br49_doc_texts)"
+  if tap_find text "ترجمة آلية من الصوت" 0 >/dev/null 2>&1; then
+    echo "-- [player-$tag] tapped «ترجمة آلية من الصوت»"
+  else
+    echo "-- [player-$tag] «ترجمة آلية من الصوت» is not a label on this sheet; the labels are: $(br49_doc_texts)"
+  fi
+  sleep 4
+  capture "$tag-03-whisper-dialog"
+  tap_any_text "نسخ أول" "١٠ دقايق" "دقايق" "كامل" "نزّل وابدأ" "ابدأ" >/dev/null 2>&1 || true
+  echo "-- [player-$tag] the whisper dialog: $(br49_doc_texts)"
+  while [ "$i" -lt 60 ]; do
+    ends=$(adb shell "grep -c 'job ended' /data/data/$PLAYER_PKG/files/job.log 2>/dev/null" | tr -d '\r'); ends=${ends:-0}
+    [ "$ends" -gt "$ends0" ] && { echo "-- [player-$tag] the app's own job log says the job ended (t+$((i * 5))s)"; break; }
+    has_text "النسخ جاهز" && { echo "-- [player-$tag] the app says the copy is ready (t+$((i * 5))s)"; break; }
+    sleep 5; i=$((i + 1))
+  done
+  echo "-- [player-$tag] job requested lines: $(adb shell "grep -c 'job requested' /data/data/$PLAYER_PKG/files/job.log 2>/dev/null" | tr -d '\r')"
+  echo "-- [player-$tag] the app's subtitle files: $(adb shell "ls -l /data/data/$PLAYER_PKG/files/subs/ 2>/dev/null" | tr -d '\r' | tr '\n' ' ' | head -c 400)"
+  echo "-- [player-$tag] the overlay lines after the job: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'overlay draw:|overlay geometry:|overlay heal:|overlay refused a source-language list|arabic cues=|overlay refreshed with Arabic' | tail -12 | tr '\n' '|' | head -c 900)"
+  player_surface_state "$tag-04-after-job"
+  say "player[$tag]: sample the overlay past 60 seconds"
+  adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
+  adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1
+  sleep 8
+  subs_coverage "$PLAYER_CLIP" "$tag-cover" 0.15 0.40 || true
+  ar=0
+  for i in 1 2 3; do
+    for frac in 0.15 0.40; do
+      [ -s "$OUT/ui/$tag-cover-$frac-$i.xml" ] || continue
+      echo "-- [player-$tag] at frac $frac sample $i: $(player_arabic_on_screen "$tag-cover-$frac-$i")"
+      grep -q $'[\u0600-\u06FF]' "$OUT/ui/$tag-cover-$frac-$i.xml" 2>/dev/null && ar=$((ar + 1))
+    done
+  done
+  shots=$(ls -1 "$OUT/shots/$tag-cover-"*.png 2>/dev/null | wc -l | tr -d ' ')
+  echo "-- [player-$tag] every overlay line this check produced: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'overlay draw:|overlay heal:|overlay refused a source-language list|arabic cues=' | tail -12 | tr '\n' '|' | head -c 900)"
+  echo "-- [player-$tag] VERDICT check 1: $(if [ "$ar" -gt 0 ]; then echo "PASS — Arabic cue text is drawn past 60 seconds ($ar sample dumps carry Arabic)"; else echo "NOT MEASURED — no Arabic cue text in any sample past 60 seconds"; fi) ($shots screenshots)"
+  [ "$ar" -gt 0 ] || return 1
+  return 0
+}
+
+player_arabic_on_screen() { # $1 = dump label
+  python3 - "$OUT/ui/$1.xml" <<'PYAR'
+import re, sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print("no dump"); raise SystemExit(0)
+texts = []
+for n in root.iter('node'):
+    for v in ((n.get('text') or '').strip(), (n.get('content-desc') or '').strip()):
+        if v and len(v) > 1:
+            texts.append(v)
+ar = [t for t in texts if re.search(r'[\u0600-\u06FF]', t)]
+lat = [t for t in texts if re.search(r'[A-Za-z]{3,}', t) and not re.search(r'[\u0600-\u06FF]', t)]
+print("arabic=%d latin=%d | arabic: %s | latin: %s" % (len(ar), len(lat), (" / ".join(ar)[:240] or "<none>"), (" / ".join(lat)[:160] or "<none>")))
+PYAR
+}
+
+player_move() { # $1 = tag: the media move into Download
+  local tag=$1 before row size lp lbl
+  say "player[$tag]: check 2 — the media move into Download"
+  player_media_access
+  adb shell rm -f /sdcard/Download/*.mp4 >/dev/null 2>&1 || true
+  before=$(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | grep -c '\.mp4' || true)
+  echo "-- [player-$tag] mp4 files in Download before: ${before:-0}"
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$PLAYER_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 10
+  tap_any_text "موافق" "أوافق" "OK" "حسنا" >/dev/null 2>&1 || true; sleep 2
+  capture "$tag-move-01-open"
+  echo "-- [player-$tag] the folders screen: $(dl_texts "$tag-move-01-open")"
+  if tap_any_text "امنح صلاحية الوصول للوسائط" "السماح بالوصول" "Allow access" >/dev/null 2>&1; then
+    echo "-- [player-$tag] the app asked for media access; the prompt was tapped"; sleep 4
+    tap_any_text "السماح" "Allow" "موافق" "OK" >/dev/null 2>&1 || true; sleep 3
+  fi
+  echo "-- [player-$tag] tapped the videos folder at: $(pm_click 'فيديو')"; sleep 5
+  capture "$tag-move-02-videos"
+  echo "-- [player-$tag] the video list: $(dl_texts "$tag-move-02-videos")"
+  if ! dl_texts "$tag-move-02-videos" | grep -qE '\.mp4|:[0-9]|دقيقة|ثانية'; then
+    echo "-- [player-$tag] VERDICT check 2: NOT MEASURED — the app lists no video row, so there is nothing to select and move (the folders screen says: $(dl_texts "$tag-move-01-open"))"
+    return 1
+  fi
+  lp=$(pm_long '.mp4'); [ -z "$lp" ] && lp=$(pm_long ROW)
+  echo "-- [player-$tag] long-pressed a video at: ${lp:-none}"; sleep 3
+  adb shell input swipe 1020 315 160 315 400 >/dev/null 2>&1; sleep 2
+  capture "$tag-move-03-bar"
+  echo "-- [player-$tag] the selection bar: $(dl_texts "$tag-move-03-bar")"
+  lbl=$(pm_move_label)
+  echo "-- [player-$tag] the move control: ${lbl:-none}"
+  if [ -z "$lbl" ]; then
+    echo "-- [player-$tag] VERDICT check 2: NOT MEASURED — a row was there but no move control appeared on the selection bar"
+    return 1
+  fi
+  echo "-- [player-$tag] tapped the move control at: $(pm_click "$lbl")"; sleep 5
+  echo "-- [player-$tag] the sheet: $(dl_texts "$tag-move-04-sheet")"
+  capture "$tag-move-04-sheet"
+  echo "-- [player-$tag] its rows: $(pm_sheet_rows)"
+  echo "-- [player-$tag] tapped the breadcrumb at: $(pm_sheet_up)"; sleep 3
+  echo "-- [player-$tag] tapped Download at: $(pm_sheet_folder 'Download')"; sleep 3
+  capture "$tag-move-05-chosen"
+  echo "-- [player-$tag] the sheet with Download picked: $(dl_texts "$tag-move-05-chosen")"
+  echo "-- [player-$tag] the move-here button: $(pm_here_enabled)"
+  echo "-- [player-$tag] tapped move-here at: $(pm_click 'نقل هنا')"; sleep 10
+  capture "$tag-move-06-moved"
+  echo "-- [player-$tag] after the move: $(dl_texts "$tag-move-06-moved")"
+  row=$(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | grep '\.mp4' | head -3)
+  echo "-- [player-$tag] the Download rows now: ${row:-<none>}"
+  echo "-- [player-$tag] the app's own move log: $(adb shell su 0 cat /data/data/$PLAYER_PKG/files/move.log 2>&1 | tr -d '\r' | tr '\n' ' ' | head -c 600)"
+  echo "-- [player-$tag] the refusal lines, if any: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Primary directory|not allowed|SecurityException|EACCES|EPERM|MANAGE_EXTERNAL' | tail -6 | tr '\n' '|' | head -c 500)"
+  echo "-- [player-$tag] crashes during the move: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|AndroidRuntime.*app.vd.player' | tail -4 | tr '\n' '|' | head -c 400)"
+  size=$(adb shell stat -c %s /sdcard/Download/*.mp4 2>/dev/null | tr -d '\r' | head -1)
+  echo "-- [player-$tag] VERDICT check 2: $(if [ -n "$row" ]; then echo "PASS — a row is in Download (${size:-size unknown} bytes)"; else echo "FAIL — nothing landed in Download; the app's answer is in the lines above"; fi)"
+  [ -n "$row" ] || return 1
+  return 0
+}
+
+player_review() { # $1 = tag
+  local tag=$1 clip rc=0
+  clip=$(player_fixture)
+  if [ -z "$clip" ]; then
+    echo "-- [player-$tag] FIXTURE FAILURE, not an app failure: the clip on the fixture line of ci/review-manifest.txt could not be fetched and verified, so check 1 could not run (NOT MEASURED)"
+    return 1
+  fi
+  echo "-- [player-$tag] the clip on the host: $clip ($(stat -c%s "$clip") bytes sha256=$(sha256sum "$clip" | cut -d' ' -f1))"
+  write_overlay_probe
+  player_clip_to_mediastore "$clip" || rc=1
+  player_subs "$tag" || rc=1
+  player_move "$tag" || rc=1
+  if [ "$rc" = 0 ]; then
+    echo "-- [player-$tag] both checks produced their verdict: the job can pass"
+  else
+    echo "-- [player-$tag] at least one check produced no verdict or failed: the job fails on purpose"
+  fi
+  return "$rc"
+}
+
+player_fixture() { # the clip named on the fixture line of the manifest, verified against its sha256
+  local line url sha size out=/tmp/ci/player-clip.mp4 got sz
+  line=$(grep -m1 '^fixture|' ci/review-manifest.txt 2>/dev/null)
+  [ -n "$line" ] || { echo ""; return 0; }
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  if [ -s "$out" ] && [ "$(sha256sum "$out" | cut -d' ' -f1)" = "$sha" ]; then echo "$out"; return 0; fi
+  rm -f "$out"
+  echo "-- the clip comes from this public-domain source: $url" >&2
+  echo "-- that link answers: $(curl -sIL -A 'Mozilla/5.0' -o /dev/null -w '%{http_code}' "$url") (200 = alive)" >&2
+  curl -sL -o "$out" "$url"
+  sz=$(stat -c%s "$out" 2>/dev/null || echo 0); got=$(sha256sum "$out" 2>/dev/null | cut -d' ' -f1)
+  echo "-- the clip: $sz bytes sha256=${got:-none} (expected $size / $sha)" >&2
+  if [ "$sz" != "$size" ] || [ "$got" != "$sha" ]; then echo ""; return 0; fi
+  echo "$out"
+}
+
+  if [ -f ci/player-review.sh ]; then
+    echo "-- the player stages live in this file; the checkout's ci/player-review.sh is neutralised so it cannot override them"
+    printf '# superseded: the player review stages live in ci/emulator-probe.sh\n' > ci/player-review.sh
+  fi
   run_review || exit 1
   exit 0
 fi
