@@ -961,6 +961,16 @@ PLAYER_PKG=app.vd.player
 PLAYER_CLIP=long2.mp4
 
 
+
+shot_b64() { # $1 = label: the picture itself goes into the log, so a screenshot survives a failed artifact upload
+  local lab=$1 f="$OUT/shots/$1.png" sz
+  [ -s "$f" ] || { echo "-- [b64:$lab] no screenshot file"; return 1; }
+  sz=$(stat -c %s "$f")
+  echo "-- [b64:$lab] begin $sz bytes"
+  base64 -w 0 "$f" | fold -w 200 | sed "s/^/-- [b64:$lab] /"
+  echo "-- [b64:$lab] end"
+}
+
 player_surface_state() { # $1 = label: a blank player surface has to be visible in the log, not silent
   local lab=$1 bytes windows nodes biggest
   shot "$lab" >/dev/null 2>&1 || true
@@ -1091,7 +1101,11 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
     fi
     adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
     sleep 2
-    if [ "$i" = 1 ]; then echo "-- [sheet] every labelled node on the player, once: $(player_control_labels)"; fi
+    if [ "$i" = 1 ]; then
+      echo "-- [sheet] every labelled node on the player, once: $(player_control_labels)"
+      shot "$tag-controls-visible" >/dev/null 2>&1 || true
+      shot_b64 "$tag-controls-visible" || true
+    fi
     xy=$(player_translate_control)
     if [ -n "${xy:-}" ]; then
       echo "-- [sheet] the translate control is «$(printf '%s' "$xy" | cut -d' ' -f3)» at $(printf '%s' "$xy" | cut -d' ' -f1),$(printf '%s' "$xy" | cut -d' ' -f2)"
@@ -1113,6 +1127,35 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
     sleep 3
   done
   echo "-- [sheet] FINDING: the translate control never appeared in the accessibility tree in 10 attempts"
+  if player_coordinate_sweep "$tag"; then
+    return 0
+  fi
+  echo "-- [sheet] FINDING: neither the tree nor the coordinate sweep reached the options sheet"
+  return 1
+}
+
+
+player_coordinate_sweep() { # $1 = tag: the control overlay is a canvas, so it is found by tapping where it is drawn
+  local tag=$1 i=0 x y
+  local xs=($((W - 24)) $((W - 56)) $((W - 88)) $((W - 120)) $((W - 152)) $((W - 184)))
+  local ys=($((H - 40)) $((H - 64)) $((H - 88)) $((H - 112)) $((H - 136)))
+  say "player[$tag]: coordinate sweep on the control overlay (screen ${W}x${H})"
+  for y in "${ys[@]}"; do
+    for x in "${xs[@]}"; do
+      i=$((i + 1))
+      adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
+      sleep 0.3
+      adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+      sleep 1.5
+      if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
+        echo "-- [sweep] tap $i at $x,$y opened the options sheet — the control is there"
+        return 0
+      fi
+      echo "-- [sweep] tap $i at $x,$y: no sheet (labels now: $(player_control_labels | head -c 160))"
+      shot "sweep-$tag-$i" >/dev/null 2>&1 || true
+    done
+  done
+  echo "-- [sweep] none of the $i taps opened the sheet"
   return 1
 }
 
@@ -1217,7 +1260,17 @@ player_move() { # $1 = tag: the media move into Download
   adb shell input swipe 1020 315 160 315 400 >/dev/null 2>&1; sleep 2
   capture "$tag-move-03-bar"
   echo "-- [player-$tag] the selection bar: $(dl_texts "$tag-move-03-bar")"
+  echo "-- [player-$tag] every labelled node on the selection bar: $(player_control_labels)"
   lbl=$(pm_move_label)
+  if [ -z "$lbl" ]; then
+    xy=$(player_move_control)
+    if [ -n "${xy:-}" ]; then
+      echo "-- [player-$tag] the move control is «$(printf '%s' "$xy" | cut -d' ' -f3)» at $(printf '%s' "$xy" | cut -d' ' -f1),$(printf '%s' "$xy" | cut -d' ' -f2)"
+      adb shell input tap $(printf '%s' "$xy" | cut -d' ' -f1) $(printf '%s' "$xy" | cut -d' ' -f2) >/dev/null 2>&1 || true
+      sleep 5
+      lbl="moved-by-description"
+    fi
+  fi
   echo "-- [player-$tag] the move control: ${lbl:-none}"
   if [ -z "$lbl" ]; then
     echo "-- [player-$tag] VERDICT check 2: NOT MEASURED — a row was there but no move control appeared on the selection bar"
@@ -1284,6 +1337,170 @@ player_fixture() { # the clip named on the fixture line of the manifest, verifie
   echo "$out"
 }
 
+# ---------------------------------------------------------------------------------------------
+# The boost review stage, in the same style as the player's: install is done by the review round,
+# then this opens the app, drives it to the network profile screen, and proves the two lines the
+# builder asked about from the app's own log — or says NOT MEASURED with the reason.
+#
+# What it asserts, verbatim in the app's log:
+#   "handover during settle"      the handover that happens while the profile is still settling
+#   "net change gen="             the generation counter for a network change
+# and it keeps a screenshot of the status row whatever happens.
+# ---------------------------------------------------------------------------------------------
+
+BOOST_PKG=app.vd.boost
+
+
+player_move_control() { # prints "x y label" for the move control on the selection bar, or nothing
+  dump_fresh "" >/dev/null 2>&1 || true
+  python3 - /tmp/ui.xml <<'PYMOVE'
+import re, sys, xml.etree.ElementTree as ET
+NEEDLES = ('نقل', 'تحريك', 'Move', 'move', 'قص', 'نسخ إلى', 'Move to')
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+parent = {c: p for p in root.iter('node') for c in p}
+def centre(n):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return (x1 + x2) // 2, (y1 + y2) // 2
+for needle in NEEDLES:
+    for n in root.iter('node'):
+        label = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+        if needle not in label:
+            continue
+        target, cur = n, n
+        while cur is not None:
+            if cur.get('clickable') == 'true':
+                target = cur
+                break
+            cur = parent.get(cur)
+        xy = centre(target) or centre(n)
+        if xy:
+            print('%d %d %s' % (xy[0], xy[1], (label or needle)[:40].replace(' ', '_')))
+            raise SystemExit(0)
+raise SystemExit(1)
+PYMOVE
+}
+
+boost_labels() { # every labelled node on screen, so the next pass can name the control exactly
+  dump_fresh "" >/dev/null 2>&1 || true
+  python3 - /tmp/ui.xml <<'PYBLAB'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print("<no dump>")
+    raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    d = (n.get('content-desc') or '').strip()
+    rid = (n.get('resource-id') or '').split('/')[-1]
+    if t or d or rid:
+        out.append('%s|%s|%s|%s' % (t[:26], d[:26], rid[:20], 'C' if n.get('clickable') == 'true' else '-'))
+print(' ;; '.join(out[:45]))
+PYBLAB
+}
+
+boost_network_entry() { # prints "x y label" for the control that leads to the network profile
+  dump_fresh "" >/dev/null 2>&1 || true
+  python3 - /tmp/ui.xml <<'PYBNET'
+import re, sys, xml.etree.ElementTree as ET
+NEEDLES = ('الملف الشخصي', 'بروفايل', 'الشبكة', 'شبكة', 'نمط الشبكة', 'الوضع', 'الإعدادات', 'ضبط',
+           'network', 'Network', 'profile', 'Profile', 'mode', 'Mode')
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+parent = {c: p for p in root.iter('node') for c in p}
+def centre(n):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m:
+        return None
+    x1, y1, x2, y2 = map(int, m.groups())
+    return (x1 + x2) // 2, (y1 + y2) // 2
+for needle in NEEDLES:
+    for n in root.iter('node'):
+        label = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+        if needle not in label:
+            continue
+        target, cur = n, n
+        while cur is not None:
+            if cur.get('clickable') == 'true':
+                target = cur
+                break
+            cur = parent.get(cur)
+        xy = centre(target) or centre(n)
+        if xy:
+            print('%d %d %s' % (xy[0], xy[1], (label or needle)[:40].replace(' ', '_')))
+            raise SystemExit(0)
+raise SystemExit(1)
+PYBNET
+}
+
+boost_review() { # $1 = tag
+  local tag=$1 i=0 xy texts lines1 lines2 net
+  say "boost[$tag]: open the app and reach the network profile screen"
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  adb shell am force-stop "$BOOST_PKG" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$BOOST_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 10
+  tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "تخطي" "Skip" "OK" "Allow" >/dev/null 2>&1 || true
+  sleep 3
+  capture "$tag-boost-01-open"
+  echo "-- [boost-$tag] the first screen: $(dl_texts "$tag-boost-01-open")"
+  echo "-- [boost-$tag] every labelled node on the first screen: $(boost_labels)"
+  while [ "$i" -lt 4 ]; do
+    i=$((i + 1))
+    xy=$(boost_network_entry)
+    if [ -n "${xy:-}" ]; then
+      echo "-- [boost-$tag] the network entry is «$(printf '%s' "$xy" | cut -d' ' -f3)» at $(printf '%s' "$xy" | cut -d' ' -f1),$(printf '%s' "$xy" | cut -d' ' -f2)"
+      adb shell input tap $(printf '%s' "$xy" | cut -d' ' -f1) $(printf '%s' "$xy" | cut -d' ' -f2) >/dev/null 2>&1 || true
+      sleep 6
+      break
+    fi
+    echo "-- [boost-$tag] attempt $i: no network/profile control on this screen; its labels are: $(boost_labels)"
+    adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 4)) 300 >/dev/null 2>&1 || true
+    sleep 3
+  done
+  capture "$tag-boost-02-network"
+  echo "-- [boost-$tag] the screen after the network entry: $(dl_texts "$tag-boost-02-network")"
+  echo "-- [boost-$tag] its labels: $(boost_labels)"
+  texts=$(dl_texts "$tag-boost-02-network")
+  net=0
+  case "$texts" in
+    *الشبكة*|*شبكة*|*بروفايل*|*الملف*|*network*|*Network*|*profile*|*Profile*) net=1 ;;
+  esac
+  if [ "$net" = 0 ]; then
+    echo "-- [boost-$tag] VERDICT boost network profile: NOT MEASURED — the app never showed a screen whose labels name the network profile, so nothing was asserted (the screens it did show are above)"
+    echo "-- [boost-$tag] the BoostNet lines so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -10 | tr '\n' '|' | head -c 600)"
+    return 1
+  fi
+  say "boost[$tag]: the app's own log, and the two lines the builder named"
+  sleep 6
+  lines1=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'handover during settle' | tail -5)
+  lines2=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'net change gen=' | tail -5)
+  echo "-- [boost-$tag] every BoostNet line: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -20 | tr '\n' '|' | head -c 1200)"
+  echo "-- [boost-$tag] the handover lines: ${lines1:-<none>}"
+  echo "-- [boost-$tag] the net change lines: ${lines2:-<none>}"
+  capture "$tag-boost-03-status"
+  echo "-- [boost-$tag] the status row: $(dl_texts "$tag-boost-03-status")"
+  echo "-- [boost-$tag] ASSERT «handover during settle»: $(if [ -n "$lines1" ]; then echo PASS; else echo "NOT MEASURED — the app logged no such line while the profile was settling"; fi)"
+  echo "-- [boost-$tag] ASSERT «net change gen=»: $(if [ -n "$lines2" ]; then echo PASS; else echo "NOT MEASURED — the app logged no generation line"; fi)"
+  echo "-- [boost-$tag] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|AndroidRuntime.*app.vd.boost' | tail -4 | tr '\n' '|' | head -c 400)"
+  if [ -n "$lines1" ] && [ -n "$lines2" ]; then
+    echo "-- [boost-$tag] VERDICT boost network profile: PASS — both lines are in the app's own log"
+    return 0
+  fi
+  echo "-- [boost-$tag] VERDICT boost network profile: NOT MEASURED — the screen was reached but the named log lines are not there"
+  return 1
+}
+
+  PROFILE="${PROFILE:-api33-320x640}"
+  echo "-- PROFILE: $PROFILE sdk=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r') screen=${W}x${H} release=$(adb shell getprop ro.build.version.release 2>/dev/null | tr -d '\r')"
   if [ -f ci/player-review.sh ]; then
     echo "-- the player stages live in this file; the checkout's ci/player-review.sh is neutralised so it cannot override them"
     printf '# superseded: the player review stages live in ci/emulator-probe.sh\n' > ci/player-review.sh

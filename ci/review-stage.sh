@@ -92,7 +92,7 @@ rv_crashes() { # $1 = package
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
   local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
   local apk="/tmp/ci/rv-$label.apk" got sz pkg before after vn vc devsha pick lab cx cy t1 t2 fgnow pick0 lab0 x0 y0
-  say "review[$label]: fetch $url"
+  say "review[$label] on profile ${PROFILE:-default}: fetch $url"
   rm -f "$apk"
   echo "-- [$label] downloading the public asset (no token)"
   curl -sL -o "$apk" "$url"
@@ -127,7 +127,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   vn=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')
   vc=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+')
   devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "/tmp/ci/rv-dev-$label.apk" >/dev/null 2>&1 && sha256sum "/tmp/ci/rv-dev-$label.apk" | cut -d' ' -f1; done)
-  echo "-- [$label] BUILD UNDER TEST: package=$pkg versionName=${vn#versionName=} versionCode=${vc#versionCode=} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=${wantvc:-<not declared>}"
+  echo "-- [$label] BUILD UNDER TEST: profile=${PROFILE:-default} package=$pkg versionName=${vn#versionName=} versionCode=${vc#versionCode=} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=${wantvc:-<not declared>}"
   if [ "${devsha:-}" != "$sha" ]; then
     echo "-- [$label] BUILD MISMATCH: the apk on the device is not the file in the manifest — this run proves nothing about the build and the job fails here"
     return 1
@@ -168,6 +168,12 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"
   if [ "$label" = player ]; then
     player_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] a player stage did not produce a verdict; the job fails"; return 1; }
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    echo "-- [$label] app force-stopped"
+    return 0
+  fi
+  if [ "$label" = boost ] && declare -F boost_review >/dev/null 2>&1; then
+    boost_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] the boost stage produced no verdict; the job fails"; return 1; }
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
     echo "-- [$label] app force-stopped"
     return 0
