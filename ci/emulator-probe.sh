@@ -633,151 +633,6 @@ if [ "$MODE" = "br45" ] || [ "$MODE" = "br46" ]; then
   exit 0
 fi
 
-if [ "$MODE" != "quick" ] && [ "$MODE" != "subs" ] && [ "$MODE" != "live" ] && [ "$MODE" != "flow" ] && [ "$MODE" != "arabic" ] && [ "$MODE" != "tubefix" ] && [ "$MODE" != "browserfull" ] && [ "$MODE" != "tubedesktop" ] && [ "$MODE" != "tubeclip" ] && [ "$MODE" != "toolbar" ] && [ "$MODE" != "tubedl" ] && [ "$MODE" != "engmp4" ] && [ "$MODE" != "vc89" ] && [ "$MODE" != "scoresrecap" ] && [ "$MODE" != "vbbrowser" ] && [ "$MODE" != "vbfull" ] && [ "$MODE" != "playermove" ] && [ "$MODE" != "appinfo" ] && [ "$MODE" != "booststop" ] && [ "$MODE" != "taskguard" ] && [ "$MODE" != "vudzyai" ] && [ "$MODE" != "vbcrash" ] && [ "$MODE" != "aipicker" ] && [ "$MODE" != "vb2" ] && [ "$MODE" != "vb3" ] && [ "$MODE" != "vbtour" ] && [ "$MODE" != "vb4check" ] && [ "$MODE" != "vbtour2" ] && [ "$MODE" != "vb5shots" ] && [ "$MODE" != "vb6menu" ] && [ "$MODE" != "vb7" ] && [ "$MODE" != "vb7b" ] && [ "$MODE" != "vb8" ] && [ "$MODE" != "vbring" ] && [ "$MODE" != "vb9" ] && [ "$MODE" != "vb9b" ] && [ "$MODE" != "vbring2" ] && [ "$MODE" != "vbring3" ] && [ "$MODE" != "vbring4" ] && [ "$MODE" != "audit" ] && [ "$MODE" != "tube90" ] && [ "$MODE" != "ck40" ] && [ "$MODE" != "sc60" ] && [ "$MODE" != "sc60b" ] && [ "$MODE" != "b75" ] && [ "$MODE" != "brave1" ] && [ "$MODE" != "b75svc" ] && [ "$MODE" != "vb10" ] && [ "$MODE" != "b75svc2" ] && [ "$MODE" != "brave2" ] && [ "$MODE" != "brave4" ] && [ "$MODE" != "vb11b" ] && [ "$MODE" != "brave5" ] && [ "$MODE" != "brave6" ] && [ "$MODE" != "brave7" ] && [ "$MODE" != "brave8" ] && [ "$MODE" != "brave9" ] && [ "$MODE" != "brave10" ] && [ "$MODE" != "browser25" ] && [ "$MODE" != "br25b" ] && [ "$MODE" != "br26" ] && [ "$MODE" != "br26b" ] && [ "$MODE" != "br27" ] && [ "$MODE" != "br27b" ] && [ "$MODE" != "br28" ] && [ "$MODE" != "br30" ] && [ "$MODE" != "br31" ] && [ "$MODE" != "br32" ] && [ "$MODE" != "br33" ] && [ "$MODE" != "br33b" ] && [ "$MODE" != "br33c" ] && [ "$MODE" != "br34" ] && [ "$MODE" != "br35" ] && [ "$MODE" != "br36" ] && [ "$MODE" != "br37" ] && [ "$MODE" != "br38" ] && [ "$MODE" != "br39" ] && [ "$MODE" != "br40" ] && [ "$MODE" != "br41" ] && [ "$MODE" != "br42" ] && [ "$MODE" != "br43" ] && [ "$MODE" != "br44" ] && [ "$MODE" != "br45" ]; then
-  say "tube pass: the player APK resolution and install are skipped"
-else
-say "resolve the newest player-vc release (the workflow's first-page scan can pick an old one)"
-PLAYER_TOK=$(python3 - <<'PYTOK'
-import base64, os, subprocess
-tok = os.environ.get("GH_TOKEN") or ""
-if not tok:
-    try:
-        hdr = subprocess.check_output(["git", "config", "--get", "http.https://github.com/.extraheader"], text=True).strip()
-        tok = base64.b64decode(hdr.split()[-1]).decode().split(":", 1)[1]
-    except Exception:
-        tok = ""
-print(tok)
-PYTOK
-)
-PLAYER_TAG=$(GH_TOKEN="$PLAYER_TOK" python3 - <<'PY'
-import json, os, re, urllib.request
-repo = os.environ.get("GITHUB_REPOSITORY", "mostafamandor558-bit/vudzy-updates")
-tok = os.environ.get("GH_TOKEN") or ""
-def get(url):
-    h = {"Accept": "application/vnd.github+json", "User-Agent": "ci"}
-    if tok:
-        h["Authorization"] = "Bearer " + tok
-    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60))
-rels, page = [], 1
-while page <= 10:
-    batch = get("https://api.github.com/repos/%s/releases?per_page=100&page=%d" % (repo, page))
-    if not batch:
-        break
-    rels += batch
-    if len(batch) < 100:
-        break
-    page += 1
-pin = ""
-if os.path.exists("ci/pin-tag.txt"):
-    pin = open("ci/pin-tag.txt").read().strip()
-if pin:
-    cand = [r for r in rels if r["tag_name"] == pin]
-    if not cand:
-        raise SystemExit("pinned tag %s not found among releases" % pin)
-else:
-    cand = [r for r in rels if r["tag_name"].startswith("player-vc")]
-if not cand:
-    raise SystemExit("no player-vc release found")
-def vc(r):
-    m = re.search(r"(\d+)$", r["tag_name"])
-    return int(m.group(1)) if m else -1
-rel = max(cand, key=lambda r: (vc(r), r["published_at"] or ""))
-apk = next(a for a in rel["assets"] if a["name"].endswith(".apk"))
-digest = (apk.get("digest") or "").replace("sha256:", "")
-with open("/tmp/ci/player-target.txt", "w") as f:
-    f.write("tag=%s\nasset=%s\nsize=%s\nsha256=%s\nurl=%s\ndl=%s\nvc=%s\n" % (
-        rel["tag_name"], apk["name"], apk["size"], digest, apk["url"], apk["browser_download_url"], vc(rel)))
-print(rel["tag_name"])
-PY
-)
-echo "-- target: $(tr '\n' ' ' < /tmp/ci/player-target.txt 2>/dev/null)"
-if [ -z "$PLAYER_TAG" ]; then
-  echo "-- ABORT: no player release resolved here, so this run would install whatever APK the workflow staged"
-  exit 1
-fi
-ptg() { grep -m1 "^$1=" /tmp/ci/player-target.txt | cut -d= -f2-; }
-P_SIZE=$(ptg size); P_SHA=$(ptg sha256); P_VC=$(ptg vc); P_URL=$(ptg url); P_DL=$(ptg dl)
-rm -f /tmp/ci/player.apk /tmp/ci/installed.apk
-for U in "$P_URL" "$P_DL"; do
-  [ -n "$U" ] || continue
-  curl -sL -H "Authorization: Bearer $PLAYER_TOK" -H 'Accept: application/octet-stream' -o /tmp/ci/player.apk "$U"
-  SZ=$(stat -c%s /tmp/ci/player.apk 2>/dev/null || echo 0)
-  echo "-- download attempt -> $SZ bytes"
-  if [ "$SZ" = "$P_SIZE" ]; then break; fi
-done
-echo "-- downloaded: $(stat -c%s /tmp/ci/player.apk 2>/dev/null || echo 0) bytes (the release says $P_SIZE)"
-if [ -n "$P_SHA" ] && [ "$(sha256sum /tmp/ci/player.apk | cut -d' ' -f1)" != "$P_SHA" ]; then
-  echo "-- ABORT: the downloaded file is not the $PLAYER_TAG asset (expected $P_SHA)"
-  exit 1
-fi
-say "install"
-echo "-- apk sha256=$(sha256sum /tmp/ci/player.apk | cut -d' ' -f1) bytes=$(stat -c%s /tmp/ci/player.apk)"
-adb uninstall "$PKG" >/dev/null 2>&1 || true
-adb install -r -g /tmp/ci/player.apk 2>&1 | tail -3
-adb shell dumpsys package "$PKG" | grep -E "versionName|versionCode|primaryCpuAbi" | head -6
-INST_VC=$(adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
-INST_SHA=$(adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" /tmp/ci/installed.apk >/dev/null 2>&1 && sha256sum /tmp/ci/installed.apk | cut -d' ' -f1; done)
-echo "-- installed: versionCode=${INST_VC:-none} (the release is vc$P_VC) apk on the device sha256=${INST_SHA:-none}"
-if [ -n "$P_VC" ] && [ "${INST_VC:-}" != "$P_VC" ]; then
-  echo "-- ABORT: the emulator is running vc${INST_VC:-unknown}, not the $PLAYER_TAG build — this run proves nothing about that build"
-  exit 1
-fi
-fi
-
-say "fresh app data so the default whisper model is the one under test"
-adb shell pm clear "$PKG" 2>&1 | tr -d '\r'
-for perm in android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.POST_NOTIFICATIONS; do
-  adb shell pm grant "$PKG" "$perm" 2>/dev/null || true
-done
-adb shell dumpsys package "$PKG" | grep -E "READ_MEDIA_VIDEO" | head -2
-
-say "root"
-adb root >/dev/null 2>&1 || true
-sleep 2
-adb wait-for-device
-adb shell id | tr -d '\r'
-
-say "start the log stream"
-adb logcat -b all -v threadtime > "$OUT/stream.txt" 2>&1 &
-STREAMPID=$!
-echo "stream pid $STREAMPID"
-
-say "media"
-# the workflow stages ci.mp4; the Arabic clip comes straight from the repo so it can never be
-# silently missing on the device again
-[ -s "$OUT/ci-ar.mp4" ] || cp ci/sample-ar.mp4 "$OUT/ci-ar.mp4" 2>/dev/null || true
-[ -s "$OUT/ci-ar16.mp4" ] || cp ci/sample-ar16.mp4 "$OUT/ci-ar16.mp4" 2>/dev/null || true
-[ -s "$OUT/ci-arl.mp4" ] || cp ci/sample-ar-loud.mp4 "$OUT/ci-arl.mp4" 2>/dev/null || true
-[ -s "$OUT/ci-long.mp4" ] || cp ci/sample-long.mp4 "$OUT/ci-long.mp4" 2>/dev/null || true
-[ -s "$OUT/ci-new.mp4" ] || cp ci/sample-ar-loud.mp4 "$OUT/ci-new.mp4" 2>/dev/null || true
-for s in ci.mp4 ci-ar.mp4; do
-  if [ ! -s "$OUT/$s" ]; then echo "FATAL: the sample $s is missing on the runner, the run proves nothing"; exit 1; fi
-done
-adb shell svc power stayon true >/dev/null 2>&1 || true
-adb shell settings put system screen_off_timeout 1800000 >/dev/null 2>&1 || true
-wake
-adb shell mkdir -p /sdcard/Movies
-adb push "$OUT/ci.mp4" /sdcard/Movies/ci.mp4 2>&1 | tail -1
-adb push "$OUT/ci-ar.mp4" /sdcard/Movies/ci-ar.mp4 2>&1 | tail -1
-[ -s "$OUT/ci-arl.mp4" ] && adb push "$OUT/ci-arl.mp4" /sdcard/Movies/ci-arl.mp4 2>&1 | tail -1
-[ -s "$OUT/ci-long.mp4" ] && adb push "$OUT/ci-long.mp4" /sdcard/Movies/ci-long.mp4 2>&1 | tail -1
-adb shell ls -l /sdcard/Movies/ | tr -d '\r'
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/ci.mp4 >/dev/null 2>&1 || true
-adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/ci-ar.mp4 >/dev/null 2>&1 || true
-
-say "launch main"
-adb shell am start -W -n "$PKG/app.vp.MainActivity" 2>&1 | tail -2 | tr -d '\r'
-sleep 8
-dismiss_first_run || true
-sleep 3
-capture 01-main
-
-say "launch player on the sample file"
-adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/ci.mp4" -t video/mp4 -n "$PKG/app.vp.PlayerActivity" 2>&1 | tail -2 | tr -d '\r'
-sleep 10
-capture 02-player
-mem_of "player-open"
-
 SIZE=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
 W=${SIZE%x*}; H=${SIZE#*x}
 say "screen ${W}x${H}"
@@ -1035,6 +890,151 @@ if [ "$MODE" = "review" ]; then
   run_review || exit 1
   exit 0
 fi
+if [ "$MODE" != "quick" ] && [ "$MODE" != "subs" ] && [ "$MODE" != "live" ] && [ "$MODE" != "flow" ] && [ "$MODE" != "arabic" ] && [ "$MODE" != "tubefix" ] && [ "$MODE" != "browserfull" ] && [ "$MODE" != "tubedesktop" ] && [ "$MODE" != "tubeclip" ] && [ "$MODE" != "toolbar" ] && [ "$MODE" != "tubedl" ] && [ "$MODE" != "engmp4" ] && [ "$MODE" != "vc89" ] && [ "$MODE" != "scoresrecap" ] && [ "$MODE" != "vbbrowser" ] && [ "$MODE" != "vbfull" ] && [ "$MODE" != "playermove" ] && [ "$MODE" != "appinfo" ] && [ "$MODE" != "booststop" ] && [ "$MODE" != "taskguard" ] && [ "$MODE" != "vudzyai" ] && [ "$MODE" != "vbcrash" ] && [ "$MODE" != "aipicker" ] && [ "$MODE" != "vb2" ] && [ "$MODE" != "vb3" ] && [ "$MODE" != "vbtour" ] && [ "$MODE" != "vb4check" ] && [ "$MODE" != "vbtour2" ] && [ "$MODE" != "vb5shots" ] && [ "$MODE" != "vb6menu" ] && [ "$MODE" != "vb7" ] && [ "$MODE" != "vb7b" ] && [ "$MODE" != "vb8" ] && [ "$MODE" != "vbring" ] && [ "$MODE" != "vb9" ] && [ "$MODE" != "vb9b" ] && [ "$MODE" != "vbring2" ] && [ "$MODE" != "vbring3" ] && [ "$MODE" != "vbring4" ] && [ "$MODE" != "audit" ] && [ "$MODE" != "tube90" ] && [ "$MODE" != "ck40" ] && [ "$MODE" != "sc60" ] && [ "$MODE" != "sc60b" ] && [ "$MODE" != "b75" ] && [ "$MODE" != "brave1" ] && [ "$MODE" != "b75svc" ] && [ "$MODE" != "vb10" ] && [ "$MODE" != "b75svc2" ] && [ "$MODE" != "brave2" ] && [ "$MODE" != "brave4" ] && [ "$MODE" != "vb11b" ] && [ "$MODE" != "brave5" ] && [ "$MODE" != "brave6" ] && [ "$MODE" != "brave7" ] && [ "$MODE" != "brave8" ] && [ "$MODE" != "brave9" ] && [ "$MODE" != "brave10" ] && [ "$MODE" != "browser25" ] && [ "$MODE" != "br25b" ] && [ "$MODE" != "br26" ] && [ "$MODE" != "br26b" ] && [ "$MODE" != "br27" ] && [ "$MODE" != "br27b" ] && [ "$MODE" != "br28" ] && [ "$MODE" != "br30" ] && [ "$MODE" != "br31" ] && [ "$MODE" != "br32" ] && [ "$MODE" != "br33" ] && [ "$MODE" != "br33b" ] && [ "$MODE" != "br33c" ] && [ "$MODE" != "br34" ] && [ "$MODE" != "br35" ] && [ "$MODE" != "br36" ] && [ "$MODE" != "br37" ] && [ "$MODE" != "br38" ] && [ "$MODE" != "br39" ] && [ "$MODE" != "br40" ] && [ "$MODE" != "br41" ] && [ "$MODE" != "br42" ] && [ "$MODE" != "br43" ] && [ "$MODE" != "br44" ] && [ "$MODE" != "br45" ]; then
+  say "tube pass: the player APK resolution and install are skipped"
+else
+say "resolve the newest player-vc release (the workflow's first-page scan can pick an old one)"
+PLAYER_TOK=$(python3 - <<'PYTOK'
+import base64, os, subprocess
+tok = os.environ.get("GH_TOKEN") or ""
+if not tok:
+    try:
+        hdr = subprocess.check_output(["git", "config", "--get", "http.https://github.com/.extraheader"], text=True).strip()
+        tok = base64.b64decode(hdr.split()[-1]).decode().split(":", 1)[1]
+    except Exception:
+        tok = ""
+print(tok)
+PYTOK
+)
+PLAYER_TAG=$(GH_TOKEN="$PLAYER_TOK" python3 - <<'PY'
+import json, os, re, urllib.request
+repo = os.environ.get("GITHUB_REPOSITORY", "mostafamandor558-bit/vudzy-updates")
+tok = os.environ.get("GH_TOKEN") or ""
+def get(url):
+    h = {"Accept": "application/vnd.github+json", "User-Agent": "ci"}
+    if tok:
+        h["Authorization"] = "Bearer " + tok
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=60))
+rels, page = [], 1
+while page <= 10:
+    batch = get("https://api.github.com/repos/%s/releases?per_page=100&page=%d" % (repo, page))
+    if not batch:
+        break
+    rels += batch
+    if len(batch) < 100:
+        break
+    page += 1
+pin = ""
+if os.path.exists("ci/pin-tag.txt"):
+    pin = open("ci/pin-tag.txt").read().strip()
+if pin:
+    cand = [r for r in rels if r["tag_name"] == pin]
+    if not cand:
+        raise SystemExit("pinned tag %s not found among releases" % pin)
+else:
+    cand = [r for r in rels if r["tag_name"].startswith("player-vc")]
+if not cand:
+    raise SystemExit("no player-vc release found")
+def vc(r):
+    m = re.search(r"(\d+)$", r["tag_name"])
+    return int(m.group(1)) if m else -1
+rel = max(cand, key=lambda r: (vc(r), r["published_at"] or ""))
+apk = next(a for a in rel["assets"] if a["name"].endswith(".apk"))
+digest = (apk.get("digest") or "").replace("sha256:", "")
+with open("/tmp/ci/player-target.txt", "w") as f:
+    f.write("tag=%s\nasset=%s\nsize=%s\nsha256=%s\nurl=%s\ndl=%s\nvc=%s\n" % (
+        rel["tag_name"], apk["name"], apk["size"], digest, apk["url"], apk["browser_download_url"], vc(rel)))
+print(rel["tag_name"])
+PY
+)
+echo "-- target: $(tr '\n' ' ' < /tmp/ci/player-target.txt 2>/dev/null)"
+if [ -z "$PLAYER_TAG" ]; then
+  echo "-- ABORT: no player release resolved here, so this run would install whatever APK the workflow staged"
+  exit 1
+fi
+ptg() { grep -m1 "^$1=" /tmp/ci/player-target.txt | cut -d= -f2-; }
+P_SIZE=$(ptg size); P_SHA=$(ptg sha256); P_VC=$(ptg vc); P_URL=$(ptg url); P_DL=$(ptg dl)
+rm -f /tmp/ci/player.apk /tmp/ci/installed.apk
+for U in "$P_URL" "$P_DL"; do
+  [ -n "$U" ] || continue
+  curl -sL -H "Authorization: Bearer $PLAYER_TOK" -H 'Accept: application/octet-stream' -o /tmp/ci/player.apk "$U"
+  SZ=$(stat -c%s /tmp/ci/player.apk 2>/dev/null || echo 0)
+  echo "-- download attempt -> $SZ bytes"
+  if [ "$SZ" = "$P_SIZE" ]; then break; fi
+done
+echo "-- downloaded: $(stat -c%s /tmp/ci/player.apk 2>/dev/null || echo 0) bytes (the release says $P_SIZE)"
+if [ -n "$P_SHA" ] && [ "$(sha256sum /tmp/ci/player.apk | cut -d' ' -f1)" != "$P_SHA" ]; then
+  echo "-- ABORT: the downloaded file is not the $PLAYER_TAG asset (expected $P_SHA)"
+  exit 1
+fi
+say "install"
+echo "-- apk sha256=$(sha256sum /tmp/ci/player.apk | cut -d' ' -f1) bytes=$(stat -c%s /tmp/ci/player.apk)"
+adb uninstall "$PKG" >/dev/null 2>&1 || true
+adb install -r -g /tmp/ci/player.apk 2>&1 | tail -3
+adb shell dumpsys package "$PKG" | grep -E "versionName|versionCode|primaryCpuAbi" | head -6
+INST_VC=$(adb shell dumpsys package "$PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+INST_SHA=$(adb shell pm path "$PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" /tmp/ci/installed.apk >/dev/null 2>&1 && sha256sum /tmp/ci/installed.apk | cut -d' ' -f1; done)
+echo "-- installed: versionCode=${INST_VC:-none} (the release is vc$P_VC) apk on the device sha256=${INST_SHA:-none}"
+if [ -n "$P_VC" ] && [ "${INST_VC:-}" != "$P_VC" ]; then
+  echo "-- ABORT: the emulator is running vc${INST_VC:-unknown}, not the $PLAYER_TAG build — this run proves nothing about that build"
+  exit 1
+fi
+fi
+
+say "fresh app data so the default whisper model is the one under test"
+adb shell pm clear "$PKG" 2>&1 | tr -d '\r'
+for perm in android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.POST_NOTIFICATIONS; do
+  adb shell pm grant "$PKG" "$perm" 2>/dev/null || true
+done
+adb shell dumpsys package "$PKG" | grep -E "READ_MEDIA_VIDEO" | head -2
+
+say "root"
+adb root >/dev/null 2>&1 || true
+sleep 2
+adb wait-for-device
+adb shell id | tr -d '\r'
+
+say "start the log stream"
+adb logcat -b all -v threadtime > "$OUT/stream.txt" 2>&1 &
+STREAMPID=$!
+echo "stream pid $STREAMPID"
+
+say "media"
+# the workflow stages ci.mp4; the Arabic clip comes straight from the repo so it can never be
+# silently missing on the device again
+[ -s "$OUT/ci-ar.mp4" ] || cp ci/sample-ar.mp4 "$OUT/ci-ar.mp4" 2>/dev/null || true
+[ -s "$OUT/ci-ar16.mp4" ] || cp ci/sample-ar16.mp4 "$OUT/ci-ar16.mp4" 2>/dev/null || true
+[ -s "$OUT/ci-arl.mp4" ] || cp ci/sample-ar-loud.mp4 "$OUT/ci-arl.mp4" 2>/dev/null || true
+[ -s "$OUT/ci-long.mp4" ] || cp ci/sample-long.mp4 "$OUT/ci-long.mp4" 2>/dev/null || true
+[ -s "$OUT/ci-new.mp4" ] || cp ci/sample-ar-loud.mp4 "$OUT/ci-new.mp4" 2>/dev/null || true
+for s in ci.mp4 ci-ar.mp4; do
+  if [ ! -s "$OUT/$s" ]; then echo "FATAL: the sample $s is missing on the runner, the run proves nothing"; exit 1; fi
+done
+adb shell svc power stayon true >/dev/null 2>&1 || true
+adb shell settings put system screen_off_timeout 1800000 >/dev/null 2>&1 || true
+wake
+adb shell mkdir -p /sdcard/Movies
+adb push "$OUT/ci.mp4" /sdcard/Movies/ci.mp4 2>&1 | tail -1
+adb push "$OUT/ci-ar.mp4" /sdcard/Movies/ci-ar.mp4 2>&1 | tail -1
+[ -s "$OUT/ci-arl.mp4" ] && adb push "$OUT/ci-arl.mp4" /sdcard/Movies/ci-arl.mp4 2>&1 | tail -1
+[ -s "$OUT/ci-long.mp4" ] && adb push "$OUT/ci-long.mp4" /sdcard/Movies/ci-long.mp4 2>&1 | tail -1
+adb shell ls -l /sdcard/Movies/ | tr -d '\r'
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/ci.mp4 >/dev/null 2>&1 || true
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/ci-ar.mp4 >/dev/null 2>&1 || true
+
+say "launch main"
+adb shell am start -W -n "$PKG/app.vp.MainActivity" 2>&1 | tail -2 | tr -d '\r'
+sleep 8
+dismiss_first_run || true
+sleep 3
+capture 01-main
+
+say "launch player on the sample file"
+adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/ci.mp4" -t video/mp4 -n "$PKG/app.vp.PlayerActivity" 2>&1 | tail -2 | tr -d '\r'
+sleep 10
+capture 02-player
+mem_of "player-open"
+
 
 job_ended() { # true when the app's job log has one more 'job ended' than the baseline
   local n
