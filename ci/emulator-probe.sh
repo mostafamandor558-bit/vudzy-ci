@@ -962,13 +962,30 @@ PLAYER_CLIP=long2.mp4
 
 
 
-shot_b64() { # $1 = label: the picture itself goes into the log, so a screenshot survives a failed artifact upload
-  local lab=$1 f="$OUT/shots/$1.png" sz
+shot_b64() { # $1 = label: the bottom half goes into the log, so the picture survives a failed artifact upload
+  local lab=$1 f="$OUT/shots/$1.png" small="$OUT/shots/$1-small.png" sz
   [ -s "$f" ] || { echo "-- [b64:$lab] no screenshot file"; return 1; }
-  sz=$(stat -c %s "$f")
-  echo "-- [b64:$lab] begin $sz bytes"
-  base64 -w 0 "$f" | fold -w 200 | sed "s/^/-- [b64:$lab] /"
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -y -loglevel error -i "$f" -vf "crop=iw:ih/2:0:0" "$small" 2>/dev/null || cp "$f" "$small"
+  else
+    cp "$f" "$small"
+  fi
+  sz=$(stat -c %s "$small" 2>/dev/null || echo 0)
+  echo "-- [b64:$lab] begin $sz bytes (top half of the screen, where the controls are)"
+  base64 -w 0 "$small" | fold -w 200 | sed "s/^/-- [b64:$lab] /"
   echo "-- [b64:$lab] end"
+}
+
+player_controls_shot() { # $1 = tag: grab the overlay before it hides, at three delays after the tap
+  local tag=$1 d sz
+  for d in 0.25 0.60; do
+    adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
+    sleep "$d"
+    shot "$tag-ctl-$d" >/dev/null 2>&1 || true
+    sz=$(stat -c %s "$OUT/shots/$tag-ctl-$d.png" 2>/dev/null || echo 0)
+    echo "-- [ctl] a centre tap then ${d}s: screenshot ${sz} bytes"
+  done
+  shot_b64 "$tag-ctl-0.25" || true
 }
 
 player_surface_state() { # $1 = label: a blank player surface has to be visible in the log, not silent
@@ -1103,8 +1120,7 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
     sleep 2
     if [ "$i" = 1 ]; then
       echo "-- [sheet] every labelled node on the player, once: $(player_control_labels)"
-      shot "$tag-controls-visible" >/dev/null 2>&1 || true
-      shot_b64 "$tag-controls-visible" || true
+      player_controls_shot "$tag"
     fi
     xy=$(player_translate_control)
     if [ -n "${xy:-}" ]; then
@@ -1135,25 +1151,36 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
 }
 
 
-player_coordinate_sweep() { # $1 = tag: the control overlay is a canvas, so it is found by tapping where it is drawn
-  local tag=$1 i=0 x y
-  local xs=($((W - 24)) $((W - 56)) $((W - 88)) $((W - 120)) $((W - 152)) $((W - 184)))
-  local ys=($((H - 40)) $((H - 64)) $((H - 88)) $((H - 112)) $((H - 136)))
-  say "player[$tag]: coordinate sweep on the control overlay (screen ${W}x${H})"
-  for y in "${ys[@]}"; do
-    for x in "${xs[@]}"; do
+player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of the player, not the bottom
+  local tag=$1 i=0 x y fg rows cols
+  rows=(6 10 14 19 24 30)
+  cols=(1 2 3 4 5 6 7 8 9 10)
+  say "player[$tag]: coordinate sweep across the top band (screen ${W}x${H}, rows 6-30% of the height, 10 columns)"
+  for ry in "${rows[@]}"; do
+    y=$((H * ry / 100))
+    for c in "${cols[@]}"; do
+      x=$((W * (2 * c - 1) / 20))
       i=$((i + 1))
-      adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
-      sleep 0.3
+      fg=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
+      case "$fg" in
+        *"$PLAYER_PKG"*) ;;
+        *) echo "-- [sweep] the app left the foreground before tap $i ($fg); opening the clip again"
+           adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1 || true
+           sleep 6 ;;
+      esac
+      adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
+      sleep 0.25
       adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
-      sleep 1.5
+      sleep 1.0
       if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
         echo "-- [sweep] tap $i at $x,$y opened the options sheet — the control is there"
+        shot "sweep-$tag-$i" >/dev/null 2>&1 || true
         return 0
       fi
-      echo "-- [sweep] tap $i at $x,$y: no sheet (labels now: $(player_control_labels | head -c 160))"
+      echo "-- [sweep] tap $i at $x,$y: no sheet (labels now: $(player_control_labels | head -c 150))"
       shot "sweep-$tag-$i" >/dev/null 2>&1 || true
     done
+    echo "-- [sweep] row at y=$y finished"
   done
   echo "-- [sweep] none of the $i taps opened the sheet"
   return 1
