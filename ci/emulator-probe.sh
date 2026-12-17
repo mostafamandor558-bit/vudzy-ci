@@ -1143,6 +1143,9 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
     sleep 3
   done
   echo "-- [sheet] FINDING: the translate control never appeared in the accessibility tree in 10 attempts"
+  if player_known_controls "$tag"; then
+    return 0
+  fi
   if player_coordinate_sweep "$tag"; then
     return 0
   fi
@@ -1150,6 +1153,30 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
   return 1
 }
 
+
+
+player_known_controls() { # $1 = tag: the buttons this player draws, read off its own screenshot
+  local tag=$1 xy i=0
+  local pts=("272 97 subtitle_round" "205 97 headphones" "152 97 camera" "43 97 stats" "97 97 speed_1x" "175 68 hw_badge" "272 62 top_right" "205 62 top_lens" "40 62 back")
+  say "player[$tag]: the controls the screenshot shows, tapped one by one"
+  for xy in "${pts[@]}"; do
+    i=$((i + 1))
+    set -- $xy
+    adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
+    sleep 0.5
+    adb shell input tap "$1" "$2" >/dev/null 2>&1 || true
+    sleep 1.2
+    if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
+      echo "-- [known] tap $i at $1,$2 ($3) opened the options sheet"
+      shot "known-$tag-$i" >/dev/null 2>&1 || true
+      return 0
+    fi
+    echo "-- [known] tap $i at $1,$2 ($3): no sheet (labels now: $(player_control_labels | head -c 140))"
+    shot "known-$tag-$i" >/dev/null 2>&1 || true
+  done
+  echo "-- [known] none of the $i known controls opened the sheet"
+  return 1
+}
 
 player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of the player, not the bottom
   local tag=$1 i=0 x y fg rows cols
@@ -1169,7 +1196,7 @@ player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of t
            sleep 6 ;;
       esac
       adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
-      sleep 0.25
+      sleep 0.5
       adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
       sleep 1.0
       if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
