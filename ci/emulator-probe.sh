@@ -11,16 +11,8 @@ if [ -z "${PROBE_TEE:-}" ]; then
 fi
 PKG=app.vd.player
 OUT=/tmp/ci
-if [ -n "${MODE_INPUT:-}" ]; then
-  case "$MODE_INPUT" in
-    *[!A-Za-z0-9_-]*) echo "-- refusing MODE_INPUT with unexpected characters"; exit 2 ;;
-  esac
-  MODE="$MODE_INPUT"
-elif [ -f ci/mode.txt ]; then
-  MODE=$(tr -d "[:space:]" < ci/mode.txt)
-else
-  MODE="${MODE:-quick}"
-fi
+MODE="${MODE:-quick}"
+[ -f ci/mode.txt ] && MODE=$(tr -d "[:space:]" < ci/mode.txt)
 FAILED_STEPS=0
 mkdir -p "$OUT/shots" "$OUT/ui" "$OUT/pull" "$OUT/dumps"
 
@@ -469,14 +461,6 @@ adb shell settings put global transition_animation_scale 0 || true
 adb shell settings put global animator_duration_scale 0 || true
 adb logcat -G 32M || true
 adb logcat -b all -c || true
-
-# review round: every build named in ci/review-manifest.txt, one after another, each walked and reported.
-if [ "$MODE" = "review" ]; then
-  source ci/tube-proof-stages.sh
-  source ci/review-stage.sh
-  run_review || exit 1
-  exit 0
-fi
 
 # br47 is browser-only too, but its APK comes from the private diag release, never from the checkout.
 if [ "$MODE" = "br47" ] || [ "$MODE" = "br48" ] || [ "$MODE" = "br49" ] || [ "$MODE" = "br50" ] || [ "$MODE" = "br51" ] || [ "$MODE" = "br52" ] || [ "$MODE" = "br53" ] || [ "$MODE" = "br54" ] || [ "$MODE" = "br55" ] || [ "$MODE" = "br56" ] || [ "$MODE" = "br57" ] || [ "$MODE" = "br58" ] || [ "$MODE" = "br59" ] || [ "$MODE" = "br60" ] || [ "$MODE" = "br61" ] || [ "$MODE" = "br62" ] || [ "$MODE" = "br63" ] || [ "$MODE" = "br64" ] || [ "$MODE" = "br65" ]; then
@@ -1041,6 +1025,16 @@ live_sample() { # $1 = label: pause on a real frame, dump, shoot, resume
   shot "$label"
   adb shell input keyevent 126 >/dev/null 2>&1
 }
+
+# review round: every build named in ci/review-manifest.txt, one after another, each walked and reported.
+# It runs HERE, after every helper above has been defined, so a stage can never call a function that
+# does not exist yet and report a silent NOT MEASURED.
+if [ "$MODE" = "review" ]; then
+  source ci/tube-proof-stages.sh
+  source ci/review-stage.sh
+  run_review || exit 1
+  exit 0
+fi
 
 job_ended() { # true when the app's job log has one more 'job ended' than the baseline
   local n

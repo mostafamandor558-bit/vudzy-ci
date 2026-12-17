@@ -61,11 +61,30 @@ print("arabic=%d latin=%d | arabic text: %s | latin text: %s" % (
 PY
 }
 
+player_consent() { # the first-run consent screen sits over everything until «موافق» is tapped
+  local i=0
+  while [ "$i" -lt 3 ]; do
+    i=$((i+1))
+    dump_fresh "" >/dev/null 2>&1 || true
+    if tap_any_text "موافق" "أوافق" "Allow" "OK" "حسنا" >/dev/null 2>&1; then
+      echo "-- the first-run consent screen was on top; tapped «موافق»"
+      sleep 3
+      return 0
+    fi
+    sleep 2
+  done
+  echo "-- no first-run consent screen on top"
+  return 1
+}
+
 player_subs() { # $1 = version label; the translation job, then samples past 60 seconds
   local tag=$1 i=0
   say "player[$tag]: check 1 — the Arabic subtitles past the first minute"
   adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
   adb logcat -b all -c >/dev/null 2>&1 || true
+  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$PLAYER_PKG/app.vp.MainActivity" >/dev/null 2>&1 || true
+  sleep 8
+  player_consent || true
   run_subs_flow "$PLAYER_CLIP" "$tag-subs" || true
   echo "-- [player-$tag] the overlay lines right after the job: $(player_overlay_log)"
   say "player[$tag]: check 1 — sample the overlay past 60 seconds"
@@ -87,6 +106,8 @@ player_subs() { # $1 = version label; the translation job, then samples past 60 
   shots=$(ls -1 "$OUT/shots/$tag-cover-"*.png 2>/dev/null | wc -l | tr -d ' ')
   ar=$(grep -ho 'text="[^"]*"' "$OUT/ui/$tag-cover-"*.xml 2>/dev/null | grep -c $'[\u0600-\u06FF]' || true)
   echo "-- [player-$tag] VERDICT check 1: $(if [ "${ar:-0}" -gt 0 ]; then echo "PASS — Arabic cue text is drawn on the overlay past 60 seconds ($ar cue strings in the dumps)"; else echo "NOT MEASURED — no Arabic cue text in any sample past 60 seconds; the samples and logcat are above"; fi) ($shots screenshots taken)"
+  [ "${ar:-0}" -gt 0 ] || return 1
+  return 0
 }
 
 player_move() { # $1 = version label; the media move into Download
@@ -99,7 +120,8 @@ player_move() { # $1 = version label; the media move into Download
   adb logcat -b all -c >/dev/null 2>&1 || true
   adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$PLAYER_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 10
-  tap_any_text "Allow" "OK" "حسنا" "موافق" "تخطي" "Skip" >/dev/null 2>&1 || true; sleep 2
+  player_consent || true
+  tap_any_text "Allow" "OK" "حسنا" "تخطي" "Skip" >/dev/null 2>&1 || true; sleep 2
   capture "$tag-move-01-open"
   echo "-- [player-$tag] the folders screen: $(dl_texts "$tag-move-01-open")"
   echo "-- [player-$tag] tapped the videos folder at: $(pm_click 'فيديو')"; sleep 5
@@ -115,7 +137,7 @@ player_move() { # $1 = version label; the media move into Download
   echo "-- [player-$tag] the move control: ${lbl:-none}"
   if [ -z "$lbl" ]; then
     echo "-- [player-$tag] VERDICT check 2: NOT MEASURED — the selection bar offered no move control, so the move was never started"
-    return 0
+    return 1
   fi
   echo "-- [player-$tag] tapped the move control at: $(pm_click "$lbl")"; sleep 5
   capture "$tag-move-04-sheet"
@@ -137,6 +159,8 @@ player_move() { # $1 = version label; the media move into Download
   echo "-- [player-$tag] crashes during the move: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|AndroidRuntime.*app.vd.player' | tail -4 | tr '\n' '|' | head -c 400)"
   size=$(adb shell stat -c %s /sdcard/Download/*.mp4 2>/dev/null | tr -d '\r' | head -1)
   echo "-- [player-$tag] VERDICT check 2: $(if [ -n "$row" ]; then echo "PASS — a row is in Download (${size:-size unknown} bytes)"; else echo "FAIL — nothing landed in Download; the app's answer is in the log lines above"; fi)"
+  [ -n "$row" ] || return 1
+  return 0
 }
 
 player_review() { # $1 = version label
@@ -144,12 +168,19 @@ player_review() { # $1 = version label
   clip=$(player_fixture)
   if [ -z "$clip" ]; then
     echo "-- [player-$tag] FIXTURE FAILURE, not an app failure: the clip on the fixture line of ci/review-manifest.txt could not be fetched and verified, so check 1 could not run (NOT MEASURED)"
-    return 0
+    return 1
   fi
   echo "-- [player-$tag] the clip on the host: $clip ($(stat -c%s "$clip") bytes sha256=$(sha256sum "$clip" | cut -d' ' -f1))"
   adb push "$clip" "/sdcard/Movies/$PLAYER_CLIP" >/dev/null 2>&1
   adb shell mkdir -p /sdcard/Movies >/dev/null 2>&1 || true
   echo "-- [player-$tag] the clip on the device: $(adb shell ls -l "/sdcard/Movies/$PLAYER_CLIP" 2>/dev/null | tr -d '\r')"
-  player_subs "$tag"
-  player_move "$tag"
+  local rc=0
+  player_subs "$tag" || rc=1
+  player_move "$tag" || rc=1
+  if [ "$rc" = 0 ]; then
+    echo "-- [player-$tag] both checks produced their verdict: the job can pass"
+  else
+    echo "-- [player-$tag] at least one check produced no verdict or failed: the job fails on purpose"
+  fi
+  return "$rc"
 }

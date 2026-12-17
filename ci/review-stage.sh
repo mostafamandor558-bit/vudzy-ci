@@ -2,7 +2,12 @@
 # Review round: install every build named in ci/review-manifest.txt, open it, walk it the way the owner would,
 # and print what the screen actually shows. One line per finding; NOT MEASURED when a screen cannot be reached.
 #
-# Manifest lines:  label|url|sha256|size   (url = a public release asset, fetched anonymously)
+# Manifest lines:  label|url|sha256|size|version_code
+#   url          a public release asset, fetched anonymously
+#   version_code the versionCode the build must report on the device (optional, but the check is loud when present)
+#
+# A stage that cannot run is a job failure, not a quiet line: every NOT MEASURED below returns non-zero
+# and run_review exits non-zero, so the job goes red instead of claiming success it did not earn.
 #
 # The caller (ci/emulator-probe.sh) provides: say, capture, dump_fresh, logdump, OUT, FAILED_STEPS.
 
@@ -84,8 +89,8 @@ rv_crashes() { # $1 = package
   adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|ANR in |$1.*(Exception|Error:)" | tail -4 | tr '\n' '|' | head -c 500
 }
 
-rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
-  local label=$1 url=$2 sha=$3 size=$4
+rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
+  local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
   local apk="/tmp/ci/rv-$label.apk" got sz pkg before after vn vc devsha pick lab cx cy t1 t2 fgnow pick0 lab0 x0 y0
   say "review[$label]: fetch $url"
   rm -f "$apk"
@@ -96,7 +101,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
   echo "-- [$label] download -> $sz bytes sha256=${got:-none} (expected $size bytes, $sha)"
   if [ "$sz" != "$size" ] || [ "$got" != "$sha" ]; then
     echo "-- [$label] NOT MEASURED: the downloaded file is not the build named in the manifest"
-    return 0
+    return 1
   fi
   echo "-- [$label] the file matches the manifest: $sha"
   adb logcat -b all -c >/dev/null 2>&1 || true
@@ -117,16 +122,21 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
   fi
   if [ -z "$pkg" ]; then
     echo "-- [$label] NOT MEASURED: the install added no new package, so the app could not be identified"
-    return 0
+    return 1
   fi
   vn=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')
   vc=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+')
   devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "/tmp/ci/rv-dev-$label.apk" >/dev/null 2>&1 && sha256sum "/tmp/ci/rv-dev-$label.apk" | cut -d' ' -f1; done)
-  echo "-- [$label] package=$pkg ${vn:-<none>} ${vc:-<none>} apk on the device sha256=${devsha:-none}"
-  case "${devsha:-}" in
-    "$sha") echo "-- [$label] the device is running exactly the release file" ;;
-    *) echo "-- [$label] NOT MEASURED: the apk on the device is not the release file — anything below is not this build"; return 0 ;;
-  esac
+  echo "-- [$label] BUILD UNDER TEST: package=$pkg versionName=${vn#versionName=} versionCode=${vc#versionCode=} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=${wantvc:-<not declared>}"
+  if [ "${devsha:-}" != "$sha" ]; then
+    echo "-- [$label] BUILD MISMATCH: the apk on the device is not the file in the manifest — this run proves nothing about the build and the job fails here"
+    return 1
+  fi
+  if [ -n "$wantvc" ] && [ "${vc#versionCode=}" != "$wantvc" ]; then
+    echo "-- [$label] BUILD MISMATCH: the device reports versionCode=${vc#versionCode=} but the manifest says $wantvc — the job fails here"
+    return 1
+  fi
+  echo "-- [$label] the device is running exactly the build the manifest names (sha256 and versionCode agree)"
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 12
@@ -157,7 +167,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
   echo "-- [$label] first screen nodes: $(rv_nodes)"
   echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"
   if [ "$label" = player ]; then
-    player_review "$label"
+    player_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] a player stage did not produce a verdict; the job fails"; return 1; }
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
     echo "-- [$label] app force-stopped"
     return 0
@@ -165,7 +175,9 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
   pick=$(rv_pick)
   lab=${pick%%$'\t'*}; cx=$(printf '%s' "$pick" | cut -f2); cy=$(printf '%s' "$pick" | cut -f3)
   if [ -z "$pick" ]; then
-    echo "-- [$label] the main action: NOT MEASURED — no labelled tap target on the first screen"
+    echo "-- [$label] the main action: NOT MEASURED — no labelled tap target on the first screen, so nothing was exercised; the job fails"
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    return 1
   else
     echo "-- [$label] tapping the main target «$lab» at $cx,$cy"
     adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
@@ -179,6 +191,11 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size
     fi
     echo "-- [$label] after the tap crashes: $(rv_crashes "$pkg")"
   fi
+  if [ -z "$t1" ]; then
+    echo "-- [$label] NOT MEASURED: the first screen rendered no text at all, so this build was not exercised; the job fails"
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    return 1
+  fi
   echo "-- [$label] error strings on screen: $(printf '%s / %s' "$t1" "$t2" | tr '/' '\n' | grep -aE 'خطأ|تعذر|فشل|مشكلة|لا يوجد|غير متاح|حاول|Error|error|failed|Failed|unavailable' | tr '\n' ' ' | head -c 400)"
   echo "-- [$label] surface: $(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -ci "$pkg") window(s) in the list"
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
@@ -189,12 +206,23 @@ run_review() {
   source ci/player-review.sh
   if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
   say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"
-  while IFS='|' read -r label url sha size <&3; do
+  local rc=0 ran=0
+  while IFS='|' read -r label url sha size wantvc <&3; do
     [ -n "$label" ] || continue
     case "$label" in \#*) continue ;; esac
-    rv_app "$label" "$url" "$sha" "$size" || true
+    [ "$label" = fixture ] && continue
+    ran=$((ran + 1))
+    rv_app "$label" "$url" "$sha" "$size" "$wantvc" || rc=1
     echo
   done 3< ci/review-manifest.txt
-  say "review round done"
+  say "review round done: $ran app(s) attempted, verdict rc=$rc"
+  if [ "$ran" -eq 0 ]; then
+    echo "-- FAIL: the manifest named no app, so nothing was measured"
+    return 1
+  fi
+  if [ "$rc" != 0 ]; then
+    echo "-- FAIL: at least one app produced no verdict (NOT MEASURED, a build mismatch, or a defect). This job is red on purpose."
+    return 1
+  fi
   return 0
 }
