@@ -293,27 +293,17 @@ rv_player_tap_xy() {
   adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 }
 
-rv_player_move_only() {
-  local pkg=$1 clip size src dst out focus hit got proof prior logprefix="$OUT/logcat-br-player-vc214-move"
-  local PLAYER_CLIP="vudzy-ci-move-50397481913-1.mp4"
-  [[ "$PLAYER_CLIP" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
-  [ "$pkg" = "$PLAYER_PKG" ] || return 1
-  clip=$(player_fixture)
-  if [ ! -s "$clip" ]; then echo '-- [player] NOT MEASURED (fixture unavailable)'; return 1; fi
+rv_player_open_move() {
+  local pkg=$1 clip=$2 PLAYER_CLIP=$3 tag=$4 mode=${5:-fresh} src dst size focus hit
   size=$(stat -c %s "$clip")
   src="/storage/emulated/0/Movies/$PLAYER_CLIP"
   dst="/storage/emulated/0/Download/$PLAYER_CLIP"
-  player_media_access
-  if adb shell test -e "$src" || adb shell test -e "$dst"; then
-    echo '-- [player] NOT MEASURED: fixture name already exists; refusing to remove or overwrite it'; return 1
+  if [ "$mode" = fresh ]; then
+    if adb shell test -e "$src" || adb shell test -e "$dst"; then
+      echo '-- [player] NOT MEASURED: fixture name already exists; refusing to remove or overwrite it'; return 1
+    fi
+    player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
   fi
-  # Reproduce run #29 with the same fixture name in a fresh emulator.
-  if ! adb shell mkdir -p /sdcard/Download || ! adb shell test -d /sdcard/Download; then
-    echo '-- [player] NOT MEASURED: Download could not be verified as a directory on disk'; return 1
-  fi
-  echo "-- [player] Download exists on disk before picker: $(adb shell ls -ld /sdcard/Download | tr -d '\r')"
-  echo "-- [player] Download filenames before picker: $(adb shell ls -A /sdcard/Download | tr -d '\r' | tr '\n' '|')"
-  player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
   [ "$(adb shell stat -c %s "$src" 2>&1 | tr -d '\r')" = "$size" ] || return 1
   # First-use Android coachmark happened on this fresh emulator. Set the
   # emulator-only confirmation before launching, and retry once if it persists.
@@ -329,34 +319,34 @@ rv_player_move_only() {
     adb shell settings put secure immersive_mode_confirmations confirmed || true
     adb shell am force-stop "$pkg" || true
   done
-  shot rv-player-move-playback
+  shot "$tag-playback"
   echo "-- [player] fixture playback focus: $focus"
   if [[ "$focus" != *"$pkg/"*PlayerActivity* ]]; then echo '-- [player] NOT MEASURED: playback activity did not come to the foreground'; return 1; fi
   adb shell am force-stop "$pkg"; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 || return 1
   sleep 7
   tap_any_text "موافق" "أوافق" "OK" "حسنا" >/dev/null 2>&1 || true
-  capture rv-player-move-folders
-  echo "-- [player] folders: $(dl_texts rv-player-move-folders)"
-  if dl_texts rv-player-move-folders | grep -qF 'امنح صلاحية الوصول للوسائط'; then
+  capture "$tag-folders"
+  echo "-- [player] folders: $(dl_texts "$tag-folders")"
+  if dl_texts "$tag-folders" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
     if tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
       sleep 2
-      capture rv-player-move-permission
-      echo "-- [player] media permission UI: $(dl_texts rv-player-move-permission)"
+      capture "$tag-permission"
+      echo "-- [player] media permission UI: $(dl_texts "$tag-permission")"
       tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true
       sleep 3
-      capture rv-player-move-folders
+      capture "$tag-folders"
     fi
   fi
-  if ! dl_texts rv-player-move-folders | grep -qF "${PLAYER_CLIP%.mp4}"; then
+  if ! dl_texts "$tag-folders" | grep -qF "${PLAYER_CLIP%.mp4}"; then
     hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click Videos)
     if [ -z "$hit" ]; then
       # The library can say it has no videos even when the fixture plays by path.
       # Try the app's own Files tab without assuming the MediaStore list loaded.
       if tap_any_text 'الملفات' 'Files' >/dev/null 2>&1; then
         sleep 3
-        capture rv-player-move-files
-        echo "-- [player] app Files tab: $(dl_texts rv-player-move-files)"
-        if dl_texts rv-player-move-files | grep -qF "${PLAYER_CLIP%.mp4}"; then hit=fixture-visible; else
+        capture "$tag-files"
+        echo "-- [player] app Files tab: $(dl_texts "$tag-files")"
+        if dl_texts "$tag-files" | grep -qF "${PLAYER_CLIP%.mp4}"; then hit=fixture-visible; else
           hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click 'الأفلام')
         fi
       fi
@@ -364,80 +354,193 @@ rv_player_move_only() {
     fi
     sleep 4
   fi
-  capture rv-player-move-videos
-  echo "-- [player] videos: $(dl_texts rv-player-move-videos)"
-  hit=$(rv_player_exact_control rv-player-move-videos row "$PLAYER_CLIP")
+  capture "$tag-videos"
+  echo "-- [player] videos: $(dl_texts "$tag-videos")"
+  hit=$(rv_player_exact_control "$tag-videos" row "$PLAYER_CLIP")
   if ! rv_player_tap_xy "$hit"; then
     echo '-- [player] NOT MEASURED: no unique row-end menu button for the exact fixture'
-    shot_b64_full rv-player-move-videos || true
+    shot_b64_full "$tag-videos" || true
     return 1
   fi
   echo "-- [player] tapped fixture row menu at $hit"
   sleep 2
-  capture rv-player-move-menu
-  echo "-- [player] row menu: $(dl_texts rv-player-move-menu)"
-  hit=$(rv_player_exact_control rv-player-move-menu button 'نقل إلى مجلد…' 'Move to folder…')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique tap point for the exact Move to folder label'; shot_b64_full rv-player-move-menu || true; return 1; fi
+  capture "$tag-menu"
+  echo "-- [player] row menu: $(dl_texts "$tag-menu")"
+  hit=$(rv_player_exact_control "$tag-menu" button 'نقل إلى مجلد…' 'Move to folder…')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique tap point for the exact Move to folder label'; shot_b64_full "$tag-menu" || true; return 1; fi
   echo "-- [player] tapped the exact Move to folder action at $hit"
   sleep 3
-  capture rv-player-move-sheet
-  echo "-- [player] sheet: $(dl_texts rv-player-move-sheet)"
-  if ! dl_texts rv-player-move-sheet | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
-  hit=$(rv_player_exact_control rv-player-move-sheet button Download 'التنزيلات' 'التحميلات')
-  if [ -z "$hit" ]; then
-    echo "-- [player] parent breadcrumb tap at: $(pm_sheet_up)"
-    sleep 2
-    capture rv-player-move-parent
-    echo "-- [player] picker after parent breadcrumb: $(dl_texts rv-player-move-parent)"
-    hit=$(rv_player_exact_control rv-player-move-parent button Download 'التنزيلات' 'التحميلات')
-    if [ -z "$hit" ]; then
-      echo "-- [player] Download still exists on disk: $(adb shell ls -ld /sdcard/Download | tr -d '\r')"
-      echo '-- [player] NOT MEASURED: no selectable Download entry at the observed picker levels despite the directory existing on disk'; shot_b64_full rv-player-move-parent || true; return 1
+  capture "$tag-sheet"
+  echo "-- [player] sheet: $(dl_texts "$tag-sheet")"
+  if ! dl_texts "$tag-sheet" | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
+  return 0
+}
+
+rv_player_destination_is() {
+  python3 - "$OUT/ui/$1.xml" "$2" <<'PYDEST219'
+import re, sys, xml.etree.ElementTree as ET
+try: r=ET.parse(sys.argv[1]).getroot()
+except (OSError,ET.ParseError): raise SystemExit(1)
+want=sys.argv[2].casefold()
+for n in r.iter('node'):
+    text=(n.get('text') or '').strip().casefold()
+    if '›' in text and re.split(r'\s*›\s*',text)[-1] == want: raise SystemExit(0)
+    if text==want and (n.get('checked')=='true' or n.get('selected')=='true'): raise SystemExit(0)
+raise SystemExit(1)
+PYDEST219
+}
+
+rv_player_new_modal() {
+  local sheet=$1 tag=$2 hit
+  hit=$(rv_player_exact_control "$sheet" button '+ مجلد جديد…' '+ New folder…')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: New folder row missing'; return 1; fi
+  sleep 1
+  capture "$tag"
+  echo "-- [player] New folder after one tap: $(dl_texts "$tag")"
+  if ! rv_player_exact_control "$tag" field > /tmp/ci/player-field.xy || ! rv_player_exact_control "$tag" button 'إنشاء ونقل' 'Create and move'; then
+    echo '-- [player] FAIL: one tap did not open the naming dialog with Create and move'; shot_b64_full "$tag" || true; return 1
+  fi
+  if rv_player_destination_is "$tag" '+ مجلد جديد…' || rv_player_exact_control "$tag" button 'نقل هنا' 'Move here'; then
+    echo '-- [player] FAIL: New folder appears selected as a destination or Move here remains operable'; shot_b64_full "$tag" || true; return 1
+  fi
+  echo '-- [player] naming modal is present; no New folder selection or exposed Move here control in the active dialog (see screenshot)'
+  shot_b64_full "$tag" || true
+}
+
+rv_player_219() {
+  local pkg=$1 android_build=$2
+  local run="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}" clip size dst hit g filelog catlog proof scan actual oldpath
+  local fixture1 fixture2 newdir
+  if [ "$pkg" != app.vd.player ] || [ "$android_build" != 219 ]; then echo '-- [player] BUILD MISMATCH: this suite only measures vc219'; return 1; fi
+  [[ "$run" =~ ^[a-zA-Z0-9-]+$ ]] || return 1
+  clip=$(player_fixture)
+  if [ ! -s "$clip" ]; then echo '-- [player] NOT MEASURED: verified video fixture unavailable'; return 1; fi
+  size=$(stat -c %s "$clip")
+  fixture1="vudzy-ci-download-$run.mp4"
+  fixture2="vudzy-ci-new-folder-$run.mp4"
+  newdir="VudzyTest-$run"
+  player_media_access
+
+  # Scenario 1: existing standard categories, no mkdir or seed file in Download.
+  rv_player_open_move "$pkg" "$clip" "$fixture1" rv-player-219-standard || return 1
+  local tag=rv-player-219-standard-sheet
+  local folder
+  for folder in Download Movies DCIM Pictures Vudzy; do
+    if ! rv_player_exact_control "$tag" button "$folder"; then
+      echo "-- [player] FAIL: expected folder row '$folder' not available on the unseeded picker"
+      shot_b64_full "$tag" || true
+      return 1
     fi
-  fi
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: could not tap Download entry'; return 1; fi
-  sleep 2
-  capture rv-player-move-download
-  echo "-- [player] picker after selecting Download: $(dl_texts rv-player-move-download)"
-  if ! dl_texts rv-player-move-download | grep -qiE '›[^|]*(Download|التنزيلات|التحميلات)'; then
-    echo '-- [player] NOT MEASURED: picker did not confirm Download in breadcrumb'; shot_b64_full rv-player-move-download || true; return 1
-  fi
-  prior=$(rv_player_read_move_log "$pkg" | wc -l)
-  adb logcat -b all -c || true
-  hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact confirmation control not found'; return 1; fi
-  local attempt
-  for attempt in {1..12}; do
-    sleep 2
-    got=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
-    [ "$got" = "$size" ] && break
   done
-  capture rv-player-move-result
-  shot_b64_full rv-player-move-result || true
-  echo "-- [player] after confirmation: $(dl_texts rv-player-move-result)"
-  got=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
-  local original=absent
-  if adb shell test -f "$src"; then original=present; fi
-  echo "-- [player] destination=$dst actualBytes=$got expectedBytes=$size originalFile=$original"
-  # A unique per-run filename ties the destination line to this fixture. Keep only the new move evidence.
-  rv_player_read_move_log "$pkg" | tr -d '\r' | grep -aE 'download copy|Permission denied|No such file|not debuggable' > "$logprefix-file.txt" || true
-  adb logcat -d -v brief | tr -d '\r' | grep -aE 'download copy|FATAL EXCEPTION|ANR in app\.vd\.player' > "$logprefix-logcat.txt" || true
-  grep -aE 'download copy|Permission denied|No such file|not debuggable' "$logprefix-file.txt" "$logprefix-logcat.txt" | tail -12 || true
-  echo "-- [player] move log readable lines before confirmation: $prior"
+  echo '-- [player] all five expected destinations present without seeding: Download, Movies, DCIM, Pictures, Vudzy'
+  shot_b64_full "$tag" || true
+  hit=$(rv_player_exact_control "$tag" button Download)
+  rv_player_tap_xy "$hit" || return 1
+  sleep 2
+  capture rv-player-219-download-selected
+  echo "-- [player] selected target: $(dl_texts rv-player-219-download-selected)"
+  if ! rv_player_destination_is rv-player-219-download-selected Download; then
+    echo '-- [player] NOT MEASURED: the picker did not confirm Download as selected'; shot_b64_full rv-player-219-download-selected || true; return 1
+  fi
+  dst="/storage/emulated/0/Download/$fixture1"
+  adb logcat -b all -c || true
+  hit=$(rv_player_exact_control rv-player-219-download-selected button 'نقل هنا' 'Move here')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact Download move confirmation unavailable'; return 1; fi
+  local i
+  for i in {1..15}; do
+    sleep 2
+    actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
+    [ "$actual" = "$size" ] && break
+  done
+  capture rv-player-219-download-result
+  shot_b64_full rv-player-219-download-result || true
+  actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
+  echo "-- [player] download destination=$dst actualBytes=$actual expectedBytes=$size"
+  filelog="$OUT/logcat-br-player-vc219-download-file.txt"
+  catlog="$OUT/logcat-br-player-vc219-download-logcat.txt"
+  sleep 3
+  rv_player_read_move_log "$pkg" | tr -d '\r' | grep -aE 'download copy|Permission denied|No such file|not debuggable' > "$filelog" || true
+  adb logcat -d -v brief | tr -d '\r' | grep -aE 'download copy|FATAL EXCEPTION|ANR in app\.vd\.player' > "$catlog" || true
+  local download_rc=0
+  if [ "$actual" = "$size" ] && proof=$(rv_player_parse_copy "$dst" "$size" "$filelog" "$catlog"); then
+    printf '%s\n' "$proof"
+    scan=$(grep -ahF "download copy scanned $dst ->" "$filelog" "$catlog" | grep -F 'content://media/' | head -1)
+    echo "-- [player] APP RESCAN LOG: ${scan:-<none>}"
+    g=$(adb shell content query --uri content://media/external/video/media --projection _id:_data:_size | tr -d '\r' | grep -F "$dst" | head -1)
+    echo "-- [player] MediaStore after rescan: ${g:-<none>}"
+    if [ -n "$scan" ] && [[ "$g" == *"_size=$size"* ]]; then
+      echo '-- [player] PASS: exact Download file, paired app copy/delete evidence, and rescan row verified'
+    else
+      echo '-- [player] NOT MEASURED: Download copy verified but matching rescan evidence missing'; download_rc=1
+    fi
+  else
+    echo '-- [player] NOT MEASURED: missing exact Download file/size or matching app copy/delete evidence'; download_rc=1
+  fi
+
+  # Scenarios 2 and 3: reuse the same source media bytes under a different filename.
+  rv_player_open_move "$pkg" "$clip" "$fixture2" rv-player-219-new || return 1
+  rv_player_new_modal rv-player-219-new-sheet rv-player-219-new-modal || return 1
+  hit=$(rv_player_exact_control rv-player-219-new-modal field)
+  rv_player_tap_xy "$hit" && adb shell input text +Invalid || return 1
+  sleep 1
+  capture rv-player-219-invalid-input
+  echo "-- [player] invalid case input: $(dl_texts rv-player-219-invalid-input)"
+  if ! dl_texts rv-player-219-invalid-input | grep -qF '+Invalid'; then echo '-- [player] NOT MEASURED: invalid test input not confirmed'; return 1; fi
+  hit=$(rv_player_exact_control rv-player-219-invalid-input button 'إنشاء ونقل' 'Create and move')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: invalid test was never submitted'; return 1; fi
+  # A toast can disappear before uiautomator settles; take the pixel evidence first.
+  sleep 0.35; shot rv-player-219-invalid-toast
+  sleep 0.55; shot rv-player-219-invalid-toast-late
+  capture rv-player-219-invalid-after
+  shot_b64_full rv-player-219-invalid-toast || true
+  shot_b64_full rv-player-219-invalid-toast-late || true
+  echo "-- [player] after invalid submit: $(dl_texts rv-player-219-invalid-after)"
+  oldpath="/storage/emulated/0/Movies/$fixture2"
+  local invalid_rc=0
+  if ! adb shell test -f "$oldpath"; then echo '-- [player] FAIL: source no longer present after invalid name'; invalid_rc=1; fi
+  if adb shell find /storage/emulated/0 -type d -name +Invalid 2>&1 | grep -qF '/+Invalid'; then echo '-- [player] FAIL: invalid folder actually created'; invalid_rc=1; fi
+  if dl_texts rv-player-219-invalid-after | grep -qF 'الاسم ده مش صالح'; then
+    echo '-- [player] invalid-name rejection message detected: الاسم ده مش صالح'
+  else
+    echo '-- [player] invalid-name message requires visual check of the immediate screenshots; no automatic PASS for message'
+  fi
+  hit=$(rv_player_exact_control rv-player-219-invalid-after button 'إلغاء' 'Cancel')
+  if [ -n "$hit" ]; then rv_player_tap_xy "$hit" || return 1; fi
+  sleep 2
+  capture rv-player-219-valid-return
+  local valid_sheet=rv-player-219-valid-return
+  if ! dl_texts "$valid_sheet" | grep -qF '+ مجلد جديد'; then
+    rv_player_open_move "$pkg" "$clip" "$fixture2" rv-player-219-valid-reopen reuse || return 1
+    valid_sheet=rv-player-219-valid-reopen-sheet
+  fi
+  if ! rv_player_new_modal "$valid_sheet" rv-player-219-valid-modal; then return 1; fi
+  hit=$(rv_player_exact_control rv-player-219-valid-modal field)
+  rv_player_tap_xy "$hit" && adb shell input text "$newdir" || return 1
+  sleep 1
+  capture rv-player-219-valid-input
+  echo "-- [player] valid new folder input: $(dl_texts rv-player-219-valid-input)"
+  if ! dl_texts rv-player-219-valid-input | grep -qF "$newdir"; then echo '-- [player] NOT MEASURED: valid folder name not confirmed'; return 1; fi
+  if adb shell find /storage/emulated/0 -type d -name "$newdir" 2>&1 | grep -qF "/$newdir"; then echo '-- [player] NOT MEASURED: supposedly new folder already exists'; return 1; fi
+  hit=$(rv_player_exact_control rv-player-219-valid-input button 'إنشاء ونقل' 'Create and move')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: valid Create and move was never submitted'; return 1; fi
+  for i in {1..15}; do
+    sleep 2
+    dst=$(adb shell find /storage/emulated/0 -type f -name "$fixture2" 2>&1 | tr -d '\r' | grep -F "/$newdir/$fixture2" | head -1)
+    [ -n "$dst" ] && break
+  done
+  capture rv-player-219-new-folder-result
+  shot_b64_full rv-player-219-new-folder-result || true
+  if [ -z "$dst" ]; then echo '-- [player] FAIL: no fixture found inside the new folder after Create and move'; return 1; fi
+  actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
+  echo "-- [player] new-folder destination=$dst actualBytes=$actual expectedBytes=$size originalPresent=$(if adb shell test -f "$oldpath"; then echo yes; else echo no; fi)"
+  if [ "$actual" != "$size" ]; then echo '-- [player] FAIL: new-folder file has the wrong size'; return 1; fi
+  if adb shell test -f "$oldpath"; then echo '-- [player] new folder created and verified copy present; original remains'; else echo '-- [player] PASS: new folder created and file moved at exact expected size'; fi
   local crashes
   crashes=$(rv_crashes "$pkg")
-  if [ -n "$crashes" ]; then echo "-- [player] FAIL: crash during move: $crashes"; return 1; fi
-  if [ "$got" != "$size" ]; then echo '-- [player] destination absent or wrong size after confirmation; no pass'; return 1; fi
-  if ! proof=$(rv_player_parse_copy "$dst" "$size" "$logprefix-file.txt" "$logprefix-logcat.txt"); then
-    echo '-- [player] NOT MEASURED: exact-size file is present, but the matching destination/byte and delete-row evidence is missing'; return 1
-  fi
-  printf '%s\n' "$proof"
-  case "$proof" in
-    *DELETE_RESULT=REFUSED*) echo '-- [player] PASS (copy only): Download file verified; the old row deletion was refused' ;;
-    *DELETE_RESULT=ZERO*) echo '-- [player] PASS (copy only): Download file verified; deleteRows=0' ;;
-    *) echo '-- [player] PASS: Download file and matching copy/delete log verified' ;;
-  esac
+  if [ -n "$crashes" ]; then echo "-- [player] crash evidence: $crashes"; return 1; fi
+  [ "$download_rc" = 0 ] && [ "$invalid_rc" = 0 ]
 }
+
 
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
   local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
@@ -514,7 +617,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
   if [ "$label" = player ]; then
     local move_rc=0
-    rv_player_move_only "$pkg" || move_rc=$?
+    rv_player_219 "$pkg" "${vc#versionCode=}" || move_rc=$?
     adb shell am force-stop "$pkg" || true
     return "$move_rc"
   fi
