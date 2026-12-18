@@ -70,6 +70,8 @@ for n in root.iter('node'):
     low = lab.lower()
     if any(r in low for r in RISK):
         continue
+    if (n.get('class') or '').endswith('EditText') or lab.endswith('\u2026'):
+        continue
     m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds', ''))
     if not m:
         continue
@@ -104,6 +106,14 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
     return 1
   fi
   echo "-- [$label] the file matches the manifest: $sha"
+  local abis devabi
+  abis=$(unzip -l "$apk" 2>/dev/null | awk '{print $4}' | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')
+  devabi=$(adb shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')
+  echo "-- [$label] native libraries in the apk: ${abis:-none (pure java/kotlin)} · this emulator is ${devabi:-unknown}"
+  if [ -n "$abis" ] && ! printf '%s\n' $abis | grep -qx "$devabi"; then
+    echo "-- [$label] NOT MEASURED (hardware): the apk ships native libraries for [$abis] only, and this emulator is $devabi, so it cannot be installed here. That is a fact about the build's ABIs, not about how the app behaves."
+    return 2
+  fi
   adb logcat -b all -c >/dev/null 2>&1 || true
   before=$(mktemp); after=$(mktemp)
   adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$before"
@@ -172,6 +182,13 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   capture "rv-$label-01-launch"
   echo "-- [$label] foreground: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
   t1=$(rv_texts)
+  if [ -z "$t1" ] && [ ! -s "$OUT/ui/rv-$label-01-launch.xml" ]; then
+    echo "-- [$label] the emulator could not read this app's first screen: uiautomator failed on all 3 attempts"
+    shot_b64_full "rv-$label-01-launch" || true
+    echo "-- [$label] NOT MEASURED: the first screen was never read, so nothing about this app was asserted. This is a dump failure, not a blank screen."
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    return 1
+  fi
   echo "-- [$label] first screen texts: ${t1:-<nothing rendered>}"
   echo "-- [$label] first screen nodes: $(rv_nodes)"
   echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"

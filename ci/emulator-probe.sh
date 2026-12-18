@@ -93,21 +93,24 @@ shot() {
 
 # fresh dump every time: never reuse a stale /sdcard/ui.xml
 dump_fresh() { # $1 = optional label
-  local i=0
+  local i=0 uerr=""
   wake
   while [ "$i" -lt 3 ]; do
     adb shell rm -f /sdcard/ui.xml >/dev/null 2>&1
     rm -f /tmp/ui.xml
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 \
-      || adb shell uiautomator dump --compressed /sdcard/ui.xml >/dev/null 2>&1 || true
+    uerr=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tail -2 | tr '\n' ' ')
+    case "$uerr" in
+      *"dumped to"*) ;;
+      *) uerr="$uerr $(adb shell uiautomator dump --compressed /sdcard/ui.xml 2>&1 | tr -d '\r' | tail -2 | tr '\n' ' ')" ;;
+    esac
     adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1 || true
     if [ -s /tmp/ui.xml ] && grep -q "hierarchy" /tmp/ui.xml; then
       [ -n "${1:-}" ] && cp /tmp/ui.xml "$OUT/ui/$1.xml"
       return 0
     fi
-    i=$((i + 1)); sleep 1
+    i=$((i + 1)); sleep 2
   done
-  echo "-- DUMP FAILED${1:+ ($1)}"
+  echo "-- DUMP FAILED${1:+ ($1)} after $i attempt(s); uiautomator said: ${uerr:-<nothing>}"
   return 1
 }
 
@@ -976,6 +979,20 @@ shot_b64() { # $1 = label: the bottom half goes into the log, so the picture sur
   echo "-- [b64:$lab] end"
 }
 
+shot_b64_full() { # $1 = label: the whole screen, for a screen the dump could not read
+  local lab=$1 f="$OUT/shots/$1.png" small="$OUT/shots/$1-full.png" sz
+  [ -s "$f" ] || { echo "-- [b64full:$lab] no screenshot file"; return 1; }
+  if command -v ffmpeg >/dev/null 2>&1; then
+    ffmpeg -y -loglevel error -i "$f" -vf "scale=iw/2:-1" "$small" 2>/dev/null || cp "$f" "$small"
+  else
+    cp "$f" "$small"
+  fi
+  sz=$(stat -c %s "$small" 2>/dev/null || echo 0)
+  echo "-- [b64full:$lab] begin $sz bytes (the whole screen)"
+  base64 -w 0 "$small" | fold -w 200 | sed "s/^/-- [b64full:$lab] /"
+  echo "-- [b64full:$lab] end"
+}
+
 player_controls_shot() { # $1 = tag: grab the overlay before it hides, at three delays after the tap
   local tag=$1 d sz
   for d in 0.25 0.60; do
@@ -1547,18 +1564,36 @@ boost_review() { # $1 = tag
   tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "تخطي" "Skip" "OK" "Allow" >/dev/null 2>&1 || true
   sleep 3
   capture "$tag-boost-01-open"
-  echo "-- [boost-$tag] the shield has to be started before any network screen exists"
+  echo "-- [boost-$tag] the shield stays «مقفول» until Android grants the VPN permission, so that comes first"
+  if tap_any_text "اسمح بالـVPN" "اسمح بال VPN" "اسمح" "Allow VPN" >/dev/null 2>&1; then
+    echo "-- [boost-$tag] tapped «اسمح بالـVPN»"
+    sleep 4
+    capture "$tag-boost-01b-vpn-consent"
+    echo "-- [boost-$tag] the system VPN consent says: $(dl_texts "$tag-boost-01b-vpn-consent")"
+    tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "OK" "Allow" "السماح" >/dev/null 2>&1 || true
+    sleep 4
+    echo "-- [boost-$tag] the app after the consent: $(dl_texts "$tag-boost-01b-vpn-consent")"
+  else
+    echo "-- [boost-$tag] no «اسمح بالـVPN» button on this screen"
+  fi
   if tap_any_text "ابدأ" "Start" >/dev/null 2>&1; then
     echo "-- [boost-$tag] tapped «ابدأ»"
-    sleep 5
-    # the VPN consent is the app's own gateway to the network profile
-    tap_any_text "موافق" "حسنًا" "OK" "Allow" "السماح" >/dev/null 2>&1 || true
-    sleep 4
-    capture "$tag-boost-01b-after-start"
-    echo "-- [boost-$tag] after «ابدأ» and the VPN consent: $(dl_texts "$tag-boost-01b-after-start")"
+    sleep 6
+    capture "$tag-boost-01c-after-start"
+    echo "-- [boost-$tag] after «ابدأ»: $(dl_texts "$tag-boost-01c-after-start")"
     echo "-- [boost-$tag] its labels: $(boost_labels)"
   else
-    echo "-- [boost-$tag] no «ابدأ» on the first screen"
+    echo "-- [boost-$tag] no «ابدأ» on this screen"
+  fi
+  echo "-- [boost-$tag] the Wi-Fi side is the one that says «جهّزني» on the first screen"
+  if tap_any_text "جهّزني" "جهزني" "جهّز" >/dev/null 2>&1; then
+    echo "-- [boost-$tag] tapped «جهّزني»"
+    sleep 5
+    capture "$tag-boost-01d-wifi"
+    echo "-- [boost-$tag] after «جهّزني»: $(dl_texts "$tag-boost-01d-wifi")"
+    echo "-- [boost-$tag] its labels: $(boost_labels)"
+  else
+    echo "-- [boost-$tag] no «جهّزني» on this screen"
   fi
   echo "-- [boost-$tag] the first screen: $(dl_texts "$tag-boost-01-open")"
   echo "-- [boost-$tag] every labelled node on the first screen: $(boost_labels)"
