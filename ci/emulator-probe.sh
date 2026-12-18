@@ -1155,6 +1155,21 @@ player_open_sheet() { # $1 = tag: retries once the video is really playing, by t
 
 
 
+
+dismiss_any_dialog() { # a tap that opens one of the player's own dialogs must not eat the next tap
+  dump_fresh "" >/dev/null 2>&1 || true
+  if grep -qE 'parentPanel|alertTitle|contentPanel' /tmp/ui.xml 2>/dev/null; then
+    echo "-- a dialog is open: $(grep -o 'text="[^"]*"' /tmp/ui.xml 2>/dev/null | sed 's/text="//;s/"$//' | sort -u | head -6 | tr '\n' '|')"
+    if tap_any_text "إلغاء" "إغلاق" "تم" "حسنًا" "موافق" "Cancel" "Close" "OK" >/dev/null 2>&1; then
+      sleep 2; return 0
+    fi
+    adb shell input tap $((W / 2)) $((H - 40)) >/dev/null 2>&1 || true
+    sleep 2
+    return 0
+  fi
+  return 1
+}
+
 player_known_controls() { # $1 = tag: the buttons this player draws, read off its own screenshot
   local tag=$1 xy i=0
   local pts=("272 97 subtitle_round" "205 97 headphones" "152 97 camera" "43 97 stats" "97 97 speed_1x" "175 68 hw_badge" "272 62 top_right" "205 62 top_lens" "40 62 back")
@@ -1162,6 +1177,7 @@ player_known_controls() { # $1 = tag: the buttons this player draws, read off it
   for xy in "${pts[@]}"; do
     i=$((i + 1))
     set -- $xy
+    dismiss_any_dialog >/dev/null 2>&1 || true
     adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
     sleep 0.5
     adb shell input tap "$1" "$2" >/dev/null 2>&1 || true
@@ -1188,6 +1204,7 @@ player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of t
     for c in "${cols[@]}"; do
       x=$((W * (2 * c - 1) / 20))
       i=$((i + 1))
+      dismiss_any_dialog >/dev/null 2>&1 || true
       fg=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
       case "$fg" in
         *"$PLAYER_PKG"*) ;;
