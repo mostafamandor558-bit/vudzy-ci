@@ -186,11 +186,18 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
       adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
       sleep 10 ;;
   esac
+  # a single short read right after the launch: tells a stuck animation apart from a reader that cannot see the app
+  adb shell rm -f /sdcard/ui-probe.xml >/dev/null 2>&1
+  adb shell "timeout 4 uiautomator dump /sdcard/ui-probe.xml" >/tmp/ci/probe-$label.txt 2>&1 || true
+  echo "-- [$label] the short read right after the launch: $(adb shell '[ -s /sdcard/ui-probe.xml ] && echo "wrote $(wc -c < /sdcard/ui-probe.xml) bytes" || echo empty' 2>/dev/null | tr -d '\r') · uiautomator said: $(tr -d '\r' < /tmp/ci/probe-$label.txt | tr '\n' ' ' | head -c 160)"
   capture "rv-$label-01-launch"
   echo "-- [$label] foreground: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
   t1=$(rv_texts)
   if [ -z "$t1" ] && [ ! -s "$OUT/ui/rv-$label-01-launch.xml" ]; then
     echo "-- [$label] the emulator could not read this app's first screen: uiautomator failed on all 3 attempts"
+    adb shell rm -f /sdcard/ui-probe3.xml >/dev/null 2>&1
+    adb shell "timeout 4 uiautomator dump /sdcard/ui-probe3.xml" >/tmp/ci/probe3-$label.txt 2>&1 || true
+    echo "-- [$label] one more short read after the failure: $(adb shell '[ -s /sdcard/ui-probe3.xml ] && echo "wrote $(wc -c < /sdcard/ui-probe3.xml) bytes" || echo empty' 2>/dev/null | tr -d '\r') · uiautomator said: $(tr -d '\r' < /tmp/ci/probe3-$label.txt | tr '\n' ' ' | head -c 160)"
     echo "-- [$label] the view dump instead: $(adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aE 'mText=|text=' | head -15 | tr '\n' ' ' | head -c 500)"
     shot_b64_full "rv-$label-01-launch" || true
     echo "-- [$label] NOT MEASURED: the first screen was never read, so nothing about this app was asserted. This is a dump failure, not a blank screen."
