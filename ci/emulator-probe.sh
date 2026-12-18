@@ -1583,6 +1583,13 @@ boost_review() { # $1 = tag
         capture "$tag-boost-01b3-after-consent2" ;;
     esac
     echo "-- [boost-$tag] the app after the consent: $(dl_texts "$tag-boost-01b3-after-consent2" 2>/dev/null || dl_texts "$tag-boost-01b2-after-consent")"
+    # «handover during settle» only appears when the network changes while the new session is still settling
+    echo "-- [boost-$tag] changing the network now, while the session is still settling"
+    adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || adb shell svc wifi disable >/dev/null 2>&1 || true
+    sleep 5
+    adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || adb shell svc wifi enable >/dev/null 2>&1 || true
+    sleep 8
+    echo "-- [boost-$tag] the settle-time BoostNet lines: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -10 | tr '\n' '|' | head -c 800)"
   else
     echo "-- [boost-$tag] no «اسمح بالـVPN» button on this screen"
   fi
