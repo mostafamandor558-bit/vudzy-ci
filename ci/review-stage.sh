@@ -229,6 +229,59 @@ raise SystemExit(1)
 PYPLAYERPROOF
 }
 
+rv_player_exact_control() {
+  local dump=$1; shift
+  python3 - "$OUT/ui/$dump.xml" "$@" <<'PYCONTROL'
+import re,sys,xml.etree.ElementTree as ET
+
+def norm(s): return re.sub(r'(?:…|\.{3})$', '', (s or '').strip()).strip().casefold()
+def labels(n): return {norm(n.get(k)) for k in ('text','content-desc')}
+def box(n):
+    m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',n.get('bounds',''))
+    return tuple(map(int,m.groups())) if m else None
+def center(b): return ((b[0]+b[2])//2,(b[1]+b[3])//2)
+try: root=ET.parse(sys.argv[1]).getroot()
+except (OSError,ET.ParseError): raise SystemExit(1)
+parents={c:p for p in root.iter() for c in p}
+mode,*want=sys.argv[2:]
+if mode=='row':
+    controls={norm(s) for s in ('⋮','…','خيارات','المزيد','قائمة الفيديو','خيارات الفيديو','مزيد من الخيارات','More','More options','Options','Video options','Menu','Overflow') if norm(s)}
+    rows=[n for n in root.iter('node') if norm(want[0]) in labels(n) or norm(want[0].removesuffix('.mp4')) in labels(n)]
+    if len(rows)!=1 or not box(rows[0]): raise SystemExit(1)
+    x,y=center(box(rows[0])); options=[]
+    for n in root.iter('node'):
+        b=box(n)
+        if not b or n.get('enabled')!='true' or n.get('clickable')!='true': continue
+        cx,cy=center(b)
+        if b[1]<=y<=b[3] and not b[0]<=x<=b[2] and b[2]-b[0]<=180 and b[3]-b[1]<=500:
+            marked=any((labels(c)&controls) or any(k in (c.get('resource-id') or '').lower() for k in ('overflow','more','menu')) for c in n.iter('node'))
+            unlabeled=not (set().union(*(labels(c) for c in n.iter('node'))) - {''})
+            if marked or unlabeled: options.append((marked,cx,cy))
+    marked=[(x,y) for m,x,y in options if m]
+    choices=set(marked or [(x,y) for _,x,y in options])
+    if len(choices)!=1: raise SystemExit(1)
+    print(*next(iter(choices))); raise SystemExit(0)
+if mode=='field':
+    fields=[n for n in root.iter('node') if (n.get('class') or '').endswith('EditText') and n.get('enabled')=='true' and not (n.get('text') or '').strip() and box(n)]
+    if len(fields)!=1: raise SystemExit(1)
+    print(*center(box(fields[0]))); raise SystemExit(0)
+want={norm(s) for s in want}
+choices=set()
+for n in root.iter('node'):
+    if not (labels(n)&want): continue
+    while n is not None and not (n.get('clickable')=='true' and n.get('enabled')=='true'):
+        n=parents.get(n)
+    if n is not None and box(n): choices.add(center(box(n)))
+if len(choices)!=1: raise SystemExit(1)
+print(*next(iter(choices)))
+PYCONTROL
+}
+
+rv_player_tap_xy() {
+  [[ "$1" =~ ^([0-9]+)\ ([0-9]+)$ ]] || return 1
+  adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+
 rv_player_move_only() {
   local pkg=$1 clip size src dst out focus hit got proof prior logprefix="$OUT/logcat-br-player-vc214-move"
   local PLAYER_CLIP="vudzy-ci-move-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.mp4"
@@ -296,31 +349,46 @@ rv_player_move_only() {
   fi
   capture rv-player-move-videos
   echo "-- [player] videos: $(dl_texts rv-player-move-videos)"
-  hit=$(pm_long "${PLAYER_CLIP%.mp4}")
-  if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: exact fixture row not selectable'; return 1; fi
-  sleep 2
-  capture rv-player-move-selection
-  echo "-- [player] selection: $(dl_texts rv-player-move-selection); controls: $(player_control_labels)"
-  hit=$(player_move_control)
-  if [ -z "$hit" ]; then
-    adb shell input swipe 1020 315 160 315 400; sleep 2
-    hit=$(player_move_control)
+  hit=$(rv_player_exact_control rv-player-move-videos row "$PLAYER_CLIP")
+  if ! rv_player_tap_xy "$hit"; then
+    echo '-- [player] NOT MEASURED: no unique row-end menu button for the exact fixture'
+    shot_b64_full rv-player-move-videos || true
+    return 1
   fi
-  if ! [[ "$hit" =~ ^([0-9]+)\ ([0-9]+)\  ]]; then echo '-- [player] NOT MEASURED: move action not found'; return 1; fi
-  adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || return 1
+  echo "-- [player] tapped fixture row menu at $hit"
+  sleep 2
+  capture rv-player-move-menu
+  echo "-- [player] row menu: $(dl_texts rv-player-move-menu)"
+  hit=$(rv_player_exact_control rv-player-move-menu button 'نقل إلى مجلد…' 'Move to folder…')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: row menu did not expose the exact Move to folder action'; return 1; fi
+  echo "-- [player] tapped the exact Move to folder action at $hit"
   sleep 3
   capture rv-player-move-sheet
-  echo "-- [player] sheet: $(dl_texts rv-player-move-sheet); rows: $(pm_sheet_rows)"
-  if ! dl_texts rv-player-move-sheet | grep -qiE '(^|\|)(Download|التنزيلات)(\||$)'; then pm_sheet_up; sleep 2; fi
-  # Select the Download folder; do not confirm if the selector could not drive it.
-  if ! tap_any_text 'Download' 'التنزيلات' >/dev/null 2>&1; then echo '-- [player] NOT MEASURED: Download folder not selectable'; return 1; fi
+  echo "-- [player] sheet: $(dl_texts rv-player-move-sheet)"
+  if ! dl_texts rv-player-move-sheet | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
+  hit=$(rv_player_exact_control rv-player-move-sheet button Download 'التنزيلات')
+  if [ -z "$hit" ]; then
+    pm_sheet_up; sleep 2
+    capture rv-player-move-parent
+    hit=$(rv_player_exact_control rv-player-move-parent button Download 'التنزيلات')
+    if [ -z "$hit" ]; then
+      hit=$(rv_player_exact_control rv-player-move-parent field)
+      if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique Download folder or destination field'; return 1; fi
+      adb shell input text Download || return 1
+    else
+      rv_player_tap_xy "$hit" || return 1
+    fi
+  else
+    rv_player_tap_xy "$hit" || return 1
+  fi
   sleep 2
   capture rv-player-move-download
   echo "-- [player] Download picked: $(dl_texts rv-player-move-download)"
   if ! dl_texts rv-player-move-download | grep -qiE 'Download|التنزيلات'; then echo '-- [player] NOT MEASURED: no Download selection evidence'; return 1; fi
   prior=$(rv_player_read_move_log "$pkg" | wc -l)
   adb logcat -b all -c || true
-  if ! tap_any_text 'نقل هنا' 'Move here' >/dev/null 2>&1; then echo '-- [player] NOT MEASURED: confirmation control not found'; return 1; fi
+  hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact confirmation control not found'; return 1; fi
   local attempt
   for attempt in {1..12}; do
     sleep 2
