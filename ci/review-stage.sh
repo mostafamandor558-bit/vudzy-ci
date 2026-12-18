@@ -245,11 +245,20 @@ rv_player_move_only() {
   fi
   player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
   [ "$(adb shell stat -c %s "$src" 2>&1 | tr -d '\r')" = "$size" ] || return 1
-  if ! adb shell am start -W -a android.intent.action.VIEW -d "file://$src" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
-    echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
-  fi
-  sleep 3
-  focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+  # First-use Android coachmark happened on this fresh emulator. Set the
+  # emulator-only confirmation before launching, and retry once if it persists.
+  adb shell settings put secure immersive_mode_confirmations confirmed || true
+  local try
+  for try in 1 2; do
+    if ! adb shell am start -W -a android.intent.action.VIEW -d "file://$src" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
+      echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
+    fi
+    sleep 3
+    focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+    [[ "$focus" == *ImmersiveModeConfirmation* ]] || break
+    adb shell settings put secure immersive_mode_confirmations confirmed || true
+    adb shell am force-stop "$pkg" || true
+  done
   shot rv-player-move-playback
   echo "-- [player] fixture playback focus: $focus"
   if [[ "$focus" != *"$pkg/"*PlayerActivity* ]]; then echo '-- [player] NOT MEASURED: playback activity did not come to the foreground'; return 1; fi
