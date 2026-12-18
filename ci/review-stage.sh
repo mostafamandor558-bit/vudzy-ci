@@ -191,6 +191,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   t1=$(rv_texts)
   if [ -z "$t1" ] && [ ! -s "$OUT/ui/rv-$label-01-launch.xml" ]; then
     echo "-- [$label] the emulator could not read this app's first screen: uiautomator failed on all 3 attempts"
+    echo "-- [$label] the view dump instead: $(adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aE 'mText=|text=' | head -15 | tr '\n' ' ' | head -c 500)"
     shot_b64_full "rv-$label-01-launch" || true
     echo "-- [$label] NOT MEASURED: the first screen was never read, so nothing about this app was asserted. This is a dump failure, not a blank screen."
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true

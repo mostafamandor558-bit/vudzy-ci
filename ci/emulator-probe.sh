@@ -1560,9 +1560,8 @@ boost_review() { # $1 = tag
   say "boost[$tag]: open the app and reach the network profile screen"
   adb logcat -b all -c >/dev/null 2>&1 || true
   adb shell am force-stop "$BOOST_PKG" >/dev/null 2>&1 || true; sleep 2
-  # the shield cannot start without Android's VPN consent; grant the app-op so the dialog never stands in the way
-  adb shell appops set "$BOOST_PKG" ACTIVATE_VPN allow >/dev/null 2>&1 || true
-  echo "-- [boost-$tag] the VPN app-op before the launch: $(adb shell appops get "$BOOST_PKG" ACTIVATE_VPN 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+  # the consent dialog is part of the app's own flow: read the app-op, never pre-grant it
+  echo "-- [boost-$tag] the VPN app-op before the launch (read only): $(adb shell appops get "$BOOST_PKG" ACTIVATE_VPN 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
   adb shell monkey -p "$BOOST_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 10
   tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "تخطي" "Skip" "OK" "Allow" >/dev/null 2>&1 || true
   sleep 3
@@ -1592,8 +1591,16 @@ boost_review() { # $1 = tag
     echo "-- [boost-$tag] after «ابدأ»: $(dl_texts "$tag-boost-01c-after-start")"
     case "$(dl_texts "$tag-boost-01c-after-start")" in
       *"الدرع شغال"*) echo "-- [boost-$tag] the shield is RUNNING: «الدرع شغال» is on the screen" ;;
-      *) echo "-- [boost-$tag] the shield is still not running after «ابدأ»: «الدرع شغال» is not on the screen" ;;
+      *)
+        adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 300 >/dev/null 2>&1 || true
+        sleep 3
+        capture "$tag-boost-01c2-top"
+        case "$(dl_texts "$tag-boost-01c2-top")" in
+          *"الدرع شغال"*) echo "-- [boost-$tag] the shield is RUNNING (the status card was above the fold): $(dl_texts "$tag-boost-01c2-top" | head -c 200)" ;;
+          *) echo "-- [boost-$tag] the shield is still not running after «ابدأ»: «الدرع شغال» is nowhere on the screen" ;;
+        esac ;;
     esac
+    echo "-- [boost-$tag] the vpn interface: $(adb shell ip -o link show 2>/dev/null | tr -d '\r' | grep -iE 'tun|ppp' | head -2 | tr '\n' ' ')"
     echo "-- [boost-$tag] its labels: $(boost_labels)"
   else
     echo "-- [boost-$tag] no «ابدأ» on this screen"
@@ -1628,10 +1635,8 @@ boost_review() { # $1 = tag
   echo "-- [boost-$tag] its labels: $(boost_labels)"
   texts=$(dl_texts "$tag-boost-02-network")
   net=0
-  case "$texts" in
-    *الشبكة*|*شبكة*|*بروفايل*|*الملف*|*أفضل*|*الجلسات*|*نقطة*|*البينج*|*بينج*|*network*|*Network*|*profile*|*Profile*|*server*|*Server*) net=1 ;;
-  esac
-  if [ "$net" = 1 ]; then echo "-- [boost-$tag] this is the network screen: its own words name servers or pings"; fi
+  case "$texts" in *سيرفر*) case "$texts" in *الجلسات*) net=1 ;; esac ;; esac
+  if [ "$net" = 1 ]; then echo "-- [boost-$tag] this is the network screen: it carries «أفضل سيرفر» and «آخر الجلسات» together"; fi
   if [ "$net" = 0 ]; then
     echo "-- [boost-$tag] VERDICT boost network profile: NOT MEASURED — the app never showed a screen whose labels name the network profile, so nothing was asserted (the screens it did show are above)"
     echo "-- [boost-$tag] the BoostNet lines so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -10 | tr '\n' '|' | head -c 600)"
@@ -1641,8 +1646,8 @@ boost_review() { # $1 = tag
   echo "-- [boost-$tag] the handover lines only appear when the network changes during a session, so the emulator changes it now"
   adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || adb shell svc wifi disable >/dev/null 2>&1 || true
   sleep 8
-  echo "-- [boost-$tag] the app while the network is off: $(dl_texts "$tag-boost-02b-network-off" 2>/dev/null || echo '(not captured)')"
   capture "$tag-boost-02b-network-off"
+  echo "-- [boost-$tag] the app while the network is off: $(dl_texts "$tag-boost-02b-network-off")"
   adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || adb shell svc wifi enable >/dev/null 2>&1 || true
   sleep 10
   capture "$tag-boost-02c-network-back"
