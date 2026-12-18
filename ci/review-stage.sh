@@ -268,11 +268,22 @@ if mode=='field':
 want={norm(s) for s in want}
 choices=set()
 for n in root.iter('node'):
-    if not (labels(n)&want): continue
-    while n is not None and not (n.get('clickable')=='true' and n.get('enabled')=='true'):
-        n=parents.get(n)
-    if n is not None and box(n): choices.add(center(box(n)))
-if len(choices)!=1: raise SystemExit(1)
+    if not (labels(n)&want) or n.get('enabled')=='false': continue
+    nb=box(n)
+    if not nb or nb[2]<=nb[0] or nb[3]<=nb[1]: continue
+    # Some menu labels have no clickable ancestor in the dump. A tap at the
+    # exact visible label is still better grounded than a guess at a list row.
+    target=n
+    if n.get('clickable')!='true':
+        par=parents.get(n)
+        if par is not None and box(par) and par.get('clickable')=='true' and par.get('enabled')!='false':
+            pb=box(par)
+            if 0<pb[3]-pb[1]<=200 and pb[1]<=nb[1] and pb[3]>=nb[3]: target=par
+    b=box(target)
+    choices.add(center(b))
+if len(choices)!=1:
+    print(f'exact label candidates: {sorted(choices)}',file=sys.stderr)
+    raise SystemExit(1)
 print(*next(iter(choices)))
 PYCONTROL
 }
@@ -360,7 +371,7 @@ rv_player_move_only() {
   capture rv-player-move-menu
   echo "-- [player] row menu: $(dl_texts rv-player-move-menu)"
   hit=$(rv_player_exact_control rv-player-move-menu button 'نقل إلى مجلد…' 'Move to folder…')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: row menu did not expose the exact Move to folder action'; return 1; fi
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique tap point for the exact Move to folder label'; shot_b64_full rv-player-move-menu || true; return 1; fi
   echo "-- [player] tapped the exact Move to folder action at $hit"
   sleep 3
   capture rv-player-move-sheet
