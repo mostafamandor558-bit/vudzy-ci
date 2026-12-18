@@ -342,94 +342,67 @@ rv_player_open_move() {
   if [[ "$row" != *"_display_name=$PLAYER_CLIP,"* || "$row" != *"_size=$size,"* || "$row" != *is_pending=0* ]]; then
     echo '-- [player] NOT MEASURED (fixture): source MediaStore row never reached expected size and is_pending=0'; return 1
   fi
-  # First-use Android coachmark happened on this fresh emulator. Set the
-  # emulator-only confirmation before launching, and retry once if it persists.
+  # Stay in the playback activity for this scenario; never force-stop or open the library.
+  RV_PLAYER_URI="file://$src"
   adb shell settings put secure immersive_mode_confirmations confirmed || true
-  local try
-  for try in 1 2; do
-    if ! adb shell am start -W -a android.intent.action.VIEW -d "file://$src" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
-      echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
-    fi
-    sleep 3
-    focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
-    [[ "$focus" == *ImmersiveModeConfirmation* ]] || break
-    adb shell settings put secure immersive_mode_confirmations confirmed || true
-    adb shell am force-stop "$pkg" || true
-  done
-  shot "$tag-playback"
-  echo "-- [player] fixture playback focus: $focus"
-  if [[ "$focus" != *"$pkg/"*PlayerActivity* ]]; then echo '-- [player] NOT MEASURED: playback activity did not come to the foreground'; return 1; fi
-  adb shell am force-stop "$pkg"; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 || return 1
-  sleep 7
-  tap_any_text "موافق" "أوافق" "OK" "حسنا" >/dev/null 2>&1 || true
-  capture "$tag-folders"
-  echo "-- [player] folders: $(dl_texts "$tag-folders")"
-  if dl_texts "$tag-folders" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
-    shot_b64_full "$tag-folders" || true
-    echo '-- [player] library still asks for media access; trying the in-app permission button'
-    local access_xy
-    access_xy=$(rv_player_exact_control "$tag-folders" button 'مفيش فيديوهات… امنح صلاحية الوصول للوسائط' 'امنح صلاحية الوصول للوسائط')
-    if rv_player_tap_xy "$access_xy" || tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
-      sleep 2
-      capture "$tag-permission"
-      echo "-- [player] permission UI after the in-app button: $(dl_texts "$tag-permission")"
-      local os_focus
-      os_focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
-      case "$os_focus" in
-        *permissioncontroller*|*packageinstaller*)
-          tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true ;;
-      esac
-      sleep 3
-      capture "$tag-folders-after-access"
-      echo "-- [player] library after permission attempt: $(dl_texts "$tag-folders-after-access")"
-      if dl_texts "$tag-folders-after-access" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
-        echo '-- [player] NOT MEASURED: the library still requests access after the verified pre-grant and UI attempt'
-        shot_b64_full "$tag-folders-after-access" || true
-        return 1
-      fi
-      cp "$OUT/ui/$tag-folders-after-access.xml" "$OUT/ui/$tag-folders.xml" || true
-    else
-      echo '-- [player] NOT MEASURED: media access message shown, but no tap target for the in-app permission button'
-      return 1
-    fi
+  if ! adb shell am start -W -a android.intent.action.VIEW -d "$RV_PLAYER_URI" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
+    echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
   fi
-  if ! dl_texts "$tag-folders" | grep -qF "${PLAYER_CLIP%.mp4}"; then
-    hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click Videos)
+  sleep 3
+  rv_player_capture "$tag-playback" || return 1
+  echo "-- [player] direct playback screen: $(dl_texts "$tag-playback")"
+  hit=$(rv_player_exact_control "$tag-playback" button 'نقل إلى مجلد…' 'Move to folder…')
+  if [ -z "$hit" ]; then
+    # The player can hide the controls until the video surface is tapped once.
+    adb shell input tap "$((W / 2))" "$((H / 2))" || return 1
+    rv_player_capture "$tag-playback-controls" || return 1
+    hit=$(rv_player_exact_control "$tag-playback-controls" button 'نقل إلى مجلد…' 'Move to folder…')
     if [ -z "$hit" ]; then
-      # The library can say it has no videos even when the fixture plays by path.
-      # Try the app's own Files tab without assuming the MediaStore list loaded.
-      if tap_any_text 'الملفات' 'Files' >/dev/null 2>&1; then
-        sleep 3
-        capture "$tag-files"
-        echo "-- [player] app Files tab: $(dl_texts "$tag-files")"
-        if dl_texts "$tag-files" | grep -qF "${PLAYER_CLIP%.mp4}"; then hit=fixture-visible; else
-          hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click 'الأفلام')
-        fi
+      local menu
+      menu=$(rv_player_exact_control "$tag-playback-controls" button '⋮' 'More options' 'المزيد' 'خيارات')
+      if [ -n "$menu" ] && rv_player_tap_xy "$menu"; then
+        sleep 1
+        rv_player_capture "$tag-playback-menu" || return 1
+        echo "-- [player] playback menu: $(dl_texts "$tag-playback-menu")"
+        hit=$(rv_player_exact_control "$tag-playback-menu" button 'نقل إلى مجلد…' 'Move to folder…')
+        if [ -z "$hit" ]; then shot_b64_full "$tag-playback-menu" || true; fi
+      else
+        shot_b64_full "$tag-playback-controls" || true
       fi
-      if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: cannot locate Movies/video list after permission and Files fallback'; return 1; fi
     fi
-    sleep 4
   fi
-  capture "$tag-videos"
-  echo "-- [player] videos: $(dl_texts "$tag-videos")"
-  hit=$(rv_player_exact_control "$tag-videos" row "$PLAYER_CLIP")
   if ! rv_player_tap_xy "$hit"; then
-    echo '-- [player] NOT MEASURED: no unique row-end menu button for the exact fixture'
-    shot_b64_full "$tag-videos" || true
+    echo '-- [player] NOT MEASURED: the exact Move to folder action was not exposed inside playback; the library was not opened'
     return 1
   fi
-  echo "-- [player] tapped fixture row menu at $hit"
+  echo "-- [player] tapped the exact Move to folder action inside playback at $hit"
   sleep 2
-  capture "$tag-menu"
-  echo "-- [player] row menu: $(dl_texts "$tag-menu")"
-  hit=$(rv_player_exact_control "$tag-menu" button 'نقل إلى مجلد…' 'Move to folder…')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique tap point for the exact Move to folder label'; shot_b64_full "$tag-menu" || true; return 1; fi
-  echo "-- [player] tapped the exact Move to folder action at $hit"
-  sleep 3
-  capture "$tag-sheet"
+  rv_player_capture "$tag-sheet" || return 1
   echo "-- [player] sheet: $(dl_texts "$tag-sheet")"
   if ! dl_texts "$tag-sheet" | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
-  return 0
+}
+
+rv_player_foreground() {
+  local focus try
+  for try in 1 2 3; do
+    focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+    echo "-- [player] before evidence: $focus"
+    if [[ "$focus" == *'app.vd.player/'* ]]; then return 0; fi
+    adb shell am start -W -f 0x20000000 -a android.intent.action.VIEW -d "$RV_PLAYER_URI" -t video/mp4 -n app.vd.player/app.vp.PlayerActivity || true
+    sleep 2
+  done
+  echo '-- [player] NOT MEASURED: could not bring Player back after bounded retries'
+  return 1
+}
+
+rv_player_capture() {
+  rv_player_foreground || return 1
+  capture "$1"
+}
+
+rv_player_shot() {
+  rv_player_foreground || return 1
+  shot "$1"
 }
 
 rv_player_destination_is() {
@@ -451,7 +424,7 @@ rv_player_new_modal() {
   hit=$(rv_player_exact_control "$sheet" button '+ مجلد جديد…' '+ New folder…')
   if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: New folder row missing'; return 1; fi
   sleep 1
-  capture "$tag"
+  rv_player_capture "$tag" || return 1
   echo "-- [player] New folder after one tap: $(dl_texts "$tag")"
   if ! rv_player_exact_control "$tag" field > /tmp/ci/player-field.xy || ! rv_player_exact_control "$tag" button 'إنشاء ونقل' 'Create and move'; then
     echo '-- [player] FAIL: one tap did not open the naming dialog with Create and move'; shot_b64_full "$tag" || true; return 1
@@ -493,7 +466,7 @@ rv_player_219() {
   hit=$(rv_player_exact_control "$tag" button Download)
   rv_player_tap_xy "$hit" || return 1
   sleep 2
-  capture rv-player-219-download-selected
+  rv_player_capture rv-player-219-download-selected || return 1
   echo "-- [player] selected target: $(dl_texts rv-player-219-download-selected)"
   if ! rv_player_destination_is rv-player-219-download-selected Download; then
     echo '-- [player] NOT MEASURED: the picker did not confirm Download as selected'; shot_b64_full rv-player-219-download-selected || true; return 1
@@ -508,7 +481,7 @@ rv_player_219() {
     actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
     [ "$actual" = "$size" ] && break
   done
-  capture rv-player-219-download-result
+  rv_player_capture rv-player-219-download-result || return 1
   shot_b64_full rv-player-219-download-result || true
   actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
   echo "-- [player] download destination=$dst actualBytes=$actual expectedBytes=$size"
@@ -539,15 +512,15 @@ rv_player_219() {
   hit=$(rv_player_exact_control rv-player-219-new-modal field)
   rv_player_tap_xy "$hit" && adb shell input text +Invalid || return 1
   sleep 1
-  capture rv-player-219-invalid-input
+  rv_player_capture rv-player-219-invalid-input || return 1
   echo "-- [player] invalid case input: $(dl_texts rv-player-219-invalid-input)"
   if ! dl_texts rv-player-219-invalid-input | grep -qF '+Invalid'; then echo '-- [player] NOT MEASURED: invalid test input not confirmed'; return 1; fi
   hit=$(rv_player_exact_control rv-player-219-invalid-input button 'إنشاء ونقل' 'Create and move')
   if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: invalid test was never submitted'; return 1; fi
   # A toast can disappear before uiautomator settles; take the pixel evidence first.
-  sleep 0.35; shot rv-player-219-invalid-toast
-  sleep 0.55; shot rv-player-219-invalid-toast-late
-  capture rv-player-219-invalid-after
+  sleep 0.35; rv_player_shot rv-player-219-invalid-toast || return 1
+  sleep 0.55; rv_player_shot rv-player-219-invalid-toast-late || return 1
+  rv_player_capture rv-player-219-invalid-after || return 1
   shot_b64_full rv-player-219-invalid-toast || true
   shot_b64_full rv-player-219-invalid-toast-late || true
   echo "-- [player] after invalid submit: $(dl_texts rv-player-219-invalid-after)"
@@ -563,7 +536,7 @@ rv_player_219() {
   hit=$(rv_player_exact_control rv-player-219-invalid-after button 'إلغاء' 'Cancel')
   if [ -n "$hit" ]; then rv_player_tap_xy "$hit" || return 1; fi
   sleep 2
-  capture rv-player-219-valid-return
+  rv_player_capture rv-player-219-valid-return || return 1
   local valid_sheet=rv-player-219-valid-return
   if ! dl_texts "$valid_sheet" | grep -qF '+ مجلد جديد'; then
     rv_player_open_move "$pkg" "$clip" "$fixture2" rv-player-219-valid-reopen reuse || return 1
@@ -573,7 +546,7 @@ rv_player_219() {
   hit=$(rv_player_exact_control rv-player-219-valid-modal field)
   rv_player_tap_xy "$hit" && adb shell input text "$newdir" || return 1
   sleep 1
-  capture rv-player-219-valid-input
+  rv_player_capture rv-player-219-valid-input || return 1
   echo "-- [player] valid new folder input: $(dl_texts rv-player-219-valid-input)"
   if ! dl_texts rv-player-219-valid-input | grep -qF "$newdir"; then echo '-- [player] NOT MEASURED: valid folder name not confirmed'; return 1; fi
   if adb shell find /storage/emulated/0 -type d -name "$newdir" 2>&1 | grep -qF "/$newdir"; then echo '-- [player] NOT MEASURED: supposedly new folder already exists'; return 1; fi
@@ -584,7 +557,7 @@ rv_player_219() {
     dst=$(adb shell find /storage/emulated/0 -type f -name "$fixture2" 2>&1 | tr -d '\r' | grep -F "/$newdir/$fixture2" | head -1)
     [ -n "$dst" ] && break
   done
-  capture rv-player-219-new-folder-result
+  rv_player_capture rv-player-219-new-folder-result || return 1
   shot_b64_full rv-player-219-new-folder-result || true
   if [ -z "$dst" ]; then echo '-- [player] FAIL: no fixture found inside the new folder after Create and move'; return 1; fi
   actual=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
