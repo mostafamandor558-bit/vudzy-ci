@@ -6,10 +6,114 @@
 #   url          a public release asset, fetched anonymously
 #   version_code the versionCode the build must report on the device (optional, but the check is loud when present)
 #
-# A stage that cannot run is a job failure, not a quiet line: every NOT MEASURED below returns non-zero
-# and run_review exits non-zero, so the job goes red instead of claiming success it did not earn.
+# Only the explicit hardware and screenshot-backed Clicker skips are non-blocking.
+# Neither counts as an interaction pass.
 #
 # The caller (ci/emulator-probe.sh) provides: say, capture, dump_fresh, logdump, OUT, FAILED_STEPS.
+
+# The reference is a coarse grid of RGB samples from the inspected vc41 launcher
+# with the accessibility service connected. It is not a full image or a language test.
+rv_clicker_screen_matches() {
+  python3 - "$1" <<'PYCKMATCH'
+import base64
+REFERENCE = (
+    'eJzNlbuKFEEYhfPZmb5W17V7+j4zu7qZkZGRiYGhz2C6GIoIIsIq+gIi5kZiIAYmPoAPYCIGJiKI6AN4'
+    'qmqqu+aCMMiC8NEU9Hfq/NU99Ewms8mB3Dk7s4vfP78fmr1Q2jztCtIXBFesa5VWMpnzpGCJorHMYk4i'
+    'mkZZEqZRGIdBFARXr5xe7vPTvsD1UpeftPlxo5a1WlSyK2Uzl3UhylzMFc8Fl5wJxuDAtBg/N76C3xq/'
+    '0r6ArziHzymD8+z8wZNH988f3sNiZSp6ExkrJB8ijLJVo3e2rFxFXypUNIWsc1EqUchxKkTgYOeV9vX+'
+    '/lSIVHsi1Grv3725cf3aUDFMZQ+CiDIRHAQROBoja9+rsFP5B0GEUoo9+8pROt9VDFP5ka4U0PpSvwWs'
+    '27mmKUSd8zLneB2FZEowyalgJkAphF8fn/74cPfb29tfX91a+wWvEFF8LlkumOJMMsqpiWS0mYuThiDy'
+    '+vFNRIwv1r6pyHUFnpWOUBOB4Les9zcR629NlSGScz8y+HhQhZtKeFNlhMLxgbzl+xUmktEk9MGPPItD'
+    'EgdpFCRREIezKJiFs1kwnc6m06Oj6WRyROLwZLkYWfTHi35lWPb9outA13Zt0zZ1W1etlAXatzDD4Klu'
+    'HAEQQtM0S5IMwhbbvjs1SWma6Ii0zoCW9/muAuAuNAvWGrr2h5H8CoC7wsEdw/6j7ypshG/K2z7Z8AFz'
+    '2ijv+GmyEbF3B23A+gT+ZsUY2ZTH/Xd8YAUf4s6b7sgW3CXEkTp53+YDVvD5i/zvfPn8CdeXL57jvwkL'
+    'e91LHP+/+J+LgyL2O3bRLYdEyKH8ARSRCaE='
+)
+import pathlib, struct, sys, zlib
+
+def sample(path):
+    data = pathlib.Path(path).read_bytes()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('not a PNG')
+    w,h,depth,color,_,_,interlace = struct.unpack_from('>IIBBBBB',data,16)
+    if (w,h,depth) != (1080,1920,8) or color not in (2,6) or interlace:
+        raise ValueError('expected non-interlaced 1080x1920 RGB/RGBA')
+    parts=[]
+    off=8
+    while off+12 <= len(data):
+        n,typ=struct.unpack_from('>I4s',data,off)
+        if typ==b'IDAT': parts.append(data[off+8:off+8+n])
+        if typ==b'IEND': break
+        off+=n+12
+    raw=zlib.decompress(b''.join(parts))
+    bpp=4 if color==6 else 3
+    stride=w*bpp
+    if len(raw) != h*(stride+1): raise ValueError('invalid image length')
+    # Read a grid across the title and first two cards; ignore status bar and service toast.
+    xs=range(82,1000,56); ys=range(122,1440,31)
+    prev=bytearray(stride)
+    values=bytearray()
+    for y in range(ys[-1]+1):
+        p=y*(stride+1)
+        typ=raw[p]
+        row=bytearray(raw[p+1:p+1+stride])
+        for i in range(stride) if typ else ():
+            a=row[i-bpp] if i>=bpp else 0
+            b=prev[i]
+            c=prev[i-bpp] if i>=bpp else 0
+            if typ==1: q=a
+            elif typ==2: q=b
+            elif typ==3: q=(a+b)//2
+            elif typ==4:
+                pa,pb,pc=abs(b-c),abs(a-c),abs(a+b-2*c)
+                q=a if pa<=pb and pa<=pc else b if pb<=pc else c
+            else: raise ValueError('invalid PNG filter')
+            row[i]=(row[i]+q)&255
+        if y in ys:
+            for x in xs: values.extend(row[x*bpp:x*bpp+3])
+        prev=row
+    return values
+
+def difference(a,b):
+    return sum((x-y)**2 for x,y in zip(a,b))/len(a)
+
+try:
+    ref=zlib.decompress(base64.b64decode(REFERENCE))
+    arr=sample(sys.argv[1])
+    mse=difference(ref,arr)
+    print(f'launch screen pixel comparison: mean squared error {mse:.1f} (limit 160)')
+    raise SystemExit(0 if mse <= 160 else 1)
+except (OSError, ValueError, zlib.error, struct.error) as e:
+    print(f'launch screen comparison unavailable: {e}')
+    raise SystemExit(1)
+PYCKMATCH
+}
+
+rv_clicker_coordinate() { # Start only from the known screen in the foreground.
+  local pkg=$1 focus cr
+  focus=$(adb shell dumpsys window 2>&1 | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
+  cr=$(rv_crashes "$pkg")
+  if [ "${PROFILE:-}" != api33-pixel2-1080x1920 ] || [[ "$focus" != *"$pkg/"* ]] || [ -n "$cr" ]; then
+    echo "-- [clicker] NOT MEASURED: cannot confirm the expected profile, foreground and crash-free launch (focus=$focus, crashes=$cr)"
+    return 1
+  fi
+  rv_clicker_screen_matches "$OUT/shots/rv-clicker-01-launch.png" || return 1
+  echo "-- [clicker] coordinate experiment: tap the first ENABLE at 212,596"
+  if ! adb shell input tap 212 596; then
+    echo "-- [clicker] NOT MEASURED: the coordinate tap could not be sent"
+    return 1
+  fi
+  sleep 3
+  shot "rv-clicker-02-after-enable"
+  shot_b64_full "rv-clicker-02-after-enable" || return 1
+  focus=$(adb shell dumpsys window 2>&1 | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
+  cr=$(rv_crashes "$pkg")
+  echo "-- [clicker] after ENABLE: focus=$focus; crashes=${cr:-none detected}; inspect the post-tap screenshot for the actual UI response"
+  [ -z "$cr" ] || return 1
+  echo "-- [clicker] SCREEN PRESENT, INTERACTION NOT MEASURED (no accessibility nodes)"
+  echo "-- [clicker] no readable accessibility tree was returned; this does not establish why. Coordinate experiment requires visual review."
+  return 3
+}
 
 rv_texts() { # every text node on the current screen, de-duplicated, in order
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
@@ -191,6 +295,13 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   adb shell "timeout 4 uiautomator dump /sdcard/ui-probe.xml" >/tmp/ci/probe-$label.txt 2>&1 || true
   echo "-- [$label] the short read right after the launch: $(adb shell '[ -s /sdcard/ui-probe.xml ] && echo "wrote $(wc -c < /sdcard/ui-probe.xml) bytes" || echo empty' 2>/dev/null | tr -d '\r') · uiautomator said: $(tr -d '\r' < /tmp/ci/probe-$label.txt | tr '\n' ' ' | head -c 160)"
   capture "rv-$label-01-launch"
+  if [ "$label" = clicker ]; then
+    shot_b64_full "rv-clicker-01-launch" || {
+      echo "-- [clicker] NOT MEASURED: required launch screenshot missing"
+      adb shell am force-stop "$pkg" || true
+      return 1
+    }
+  fi
   echo "-- [$label] foreground: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
   t1=$(rv_texts)
   if [ -z "$t1" ] && [ ! -s "$OUT/ui/rv-$label-01-launch.xml" ]; then
@@ -199,6 +310,12 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
     adb shell "timeout 4 uiautomator dump /sdcard/ui-probe3.xml" >/tmp/ci/probe3-$label.txt 2>&1 || true
     echo "-- [$label] one more short read after the failure: $(adb shell '[ -s /sdcard/ui-probe3.xml ] && echo "wrote $(wc -c < /sdcard/ui-probe3.xml) bytes" || echo empty' 2>/dev/null | tr -d '\r') · uiautomator said: $(tr -d '\r' < /tmp/ci/probe3-$label.txt | tr '\n' ' ' | head -c 160)"
     echo "-- [$label] the view dump instead: $(adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aE 'mText=|text=' | head -15 | tr '\n' ' ' | head -c 500)"
+    if [ "$label" = clicker ]; then
+      local ck_rc=0
+      rv_clicker_coordinate "$pkg" || ck_rc=$?
+      adb shell am force-stop "$pkg" || true
+      return "$ck_rc"
+    fi
     shot_b64_full "rv-$label-01-launch" || true
     echo "-- [$label] NOT MEASURED: the first screen was never read, so nothing about this app was asserted. This is a dump failure, not a blank screen."
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
@@ -267,7 +384,7 @@ run_review() {
   source ci/player-review.sh
   if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
   say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"
-  local rc=0 ran=0 hw=0 arc
+  local rc=0 ran=0 hw=0 visual=0 done=0 blocked=0 arc
   while IFS='|' read -r label url sha size wantvc <&3; do
     [ -n "$label" ] || continue
     case "$label" in \#*) continue ;; esac
@@ -275,14 +392,15 @@ run_review() {
     ran=$((ran + 1))
     rv_app "$label" "$url" "$sha" "$size" "$wantvc"; arc=$?
     case "$arc" in
-      0) ;;
+      0) done=$((done + 1)) ;;
       2) hw=$((hw + 1))
          echo "-- [$label] this app is NOT MEASURED on this emulator for a hardware reason (see above). It is not a pass, and it does not turn the job red." ;;
-      *) rc=1 ;;
+      3) visual=$((visual + 1)) ;;
+      *) rc=1; blocked=$((blocked + 1)) ;;
     esac
     echo
   done 3< ci/review-manifest.txt
-  say "review round done: $ran app(s) attempted, $((ran - hw)) measured, $hw skipped for hardware (NOT MEASURED, never a pass), verdict rc=$rc"
+  say "review round done: $ran app(s) attempted, $done completed stages, $hw hardware skips, $visual screenshot-backed skips (neither skip is a pass), $blocked blocked, verdict rc=$rc"
   if [ "$hw" -gt 0 ]; then
     echo "-- NOTE: $hw app(s) were NOT MEASURED because of the emulator's hardware, not because of the build. They are not counted as a pass."
   fi

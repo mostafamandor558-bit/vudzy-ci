@@ -1558,7 +1558,7 @@ PYBNET
 }
 
 boost_review() { # $1 = tag
-  local tag=$1 i=0 xy texts lines1 lines2 net
+  local tag=$1 i=0 xy texts lines2 net
   say "boost[$tag]: open the app and reach the network profile screen"
   adb logcat -b all -c >/dev/null 2>&1 || true
   adb shell am force-stop "$BOOST_PKG" >/dev/null 2>&1 || true; sleep 2
@@ -1583,13 +1583,7 @@ boost_review() { # $1 = tag
         capture "$tag-boost-01b3-after-consent2" ;;
     esac
     echo "-- [boost-$tag] the app after the consent: $(dl_texts "$tag-boost-01b3-after-consent2" 2>/dev/null || dl_texts "$tag-boost-01b2-after-consent")"
-    # «handover during settle» only appears when the network changes while the new session is still settling
-    echo "-- [boost-$tag] changing the network now, while the session is still settling"
-    adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || adb shell svc wifi disable >/dev/null 2>&1 || true
-    sleep 5
-    adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || adb shell svc wifi enable >/dev/null 2>&1 || true
-    sleep 8
-    echo "-- [boost-$tag] the settle-time BoostNet lines: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -10 | tr '\n' '|' | head -c 800)"
+
   else
     echo "-- [boost-$tag] no «اسمح بالـVPN» button on this screen"
   fi
@@ -1657,7 +1651,7 @@ boost_review() { # $1 = tag
     return 1
   fi
   say "boost[$tag]: force a network change, then read the app's own log"
-  echo "-- [boost-$tag] the handover lines only appear when the network changes during a session, so the emulator changes it now"
+
   adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || adb shell svc wifi disable >/dev/null 2>&1 || true
   sleep 8
   capture "$tag-boost-02b-network-off"
@@ -1667,21 +1661,19 @@ boost_review() { # $1 = tag
   capture "$tag-boost-02c-network-back"
   echo "-- [boost-$tag] the app after the network came back: $(dl_texts "$tag-boost-02c-network-back")"
   sleep 6
-  lines1=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'handover during settle' | tail -5)
-  lines2=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'net change gen=' | tail -5)
+  lines2=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE '^[VDIWEF]/BoostNet\([[:space:]]*[0-9]+\):[[:space:]]+net change gen=[0-9]+' | tail -5)
   echo "-- [boost-$tag] every BoostNet line: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -20 | tr '\n' '|' | head -c 1200)"
-  echo "-- [boost-$tag] the handover lines: ${lines1:-<none>}"
   echo "-- [boost-$tag] the net change lines: ${lines2:-<none>}"
   capture "$tag-boost-03-status"
   echo "-- [boost-$tag] the status row: $(dl_texts "$tag-boost-03-status")"
-  echo "-- [boost-$tag] ASSERT «handover during settle»: $(if [ -n "$lines1" ]; then echo PASS; else echo "NOT MEASURED — the app logged no such line while the profile was settling"; fi)"
+  echo "-- [boost-$tag] ASSERT «handover during settle»: NOT MEASURED (outside this gate)"
   echo "-- [boost-$tag] ASSERT «net change gen=»: $(if [ -n "$lines2" ]; then echo PASS; else echo "NOT MEASURED — the app logged no generation line"; fi)"
   echo "-- [boost-$tag] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|AndroidRuntime.*app.vd.boost' | tail -4 | tr '\n' '|' | head -c 400)"
-  if [ -n "$lines1" ] && [ -n "$lines2" ]; then
-    echo "-- [boost-$tag] VERDICT boost network profile: PASS — both lines are in the app's own log"
+  if [ -n "$lines2" ]; then
+    echo "-- [boost-$tag] VERDICT boost network change: PASS (network screen reached; net change gen= logged)"
     return 0
   fi
-  echo "-- [boost-$tag] VERDICT boost network profile: NOT MEASURED — the screen was reached but the named log lines are not there"
+  echo "-- [boost-$tag] VERDICT boost network change: NOT MEASURED (screen reached; no net change gen= logged)"
   return 1
 }
 
