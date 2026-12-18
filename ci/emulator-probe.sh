@@ -902,8 +902,10 @@ def centre(node):
         return None
     x1, y1, x2, y2 = map(int, m.groups())
     return ((x1 + x2) // 2, (y1 + y2) // 2)
+nodes = list(root.iter('node'))
 for needle in needles:
-    for n in root.iter('node'):
+    exact = [n for n in nodes if (n.get('text') or '').strip() == needle]
+    for n in (exact or nodes):
         if needle in (n.get('text') or ''):
             # a label inside a list row is usually not clickable; the row is
             target = n
@@ -1617,18 +1619,24 @@ boost_review() { # $1 = tag
   fi
   echo "-- [boost-$tag] the first screen: $(dl_texts "$tag-boost-01-open")"
   echo "-- [boost-$tag] every labelled node on the first screen: $(boost_labels)"
-  while [ "$i" -lt 4 ]; do
+  echo "-- [boost-$tag] the page is long; walk it from the top and stop on the screen that carries both ping markers"
+  adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 200 >/dev/null 2>&1 || true
+  adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 200 >/dev/null 2>&1 || true
+  sleep 2
+  i=0
+  while [ "$i" -lt 8 ]; do
     i=$((i + 1))
-    xy=$(boost_network_entry)
-    if [ -n "${xy:-}" ]; then
-      echo "-- [boost-$tag] the network entry is «$(printf '%s' "$xy" | cut -d' ' -f3)» at $(printf '%s' "$xy" | cut -d' ' -f1),$(printf '%s' "$xy" | cut -d' ' -f2)"
-      adb shell input tap $(printf '%s' "$xy" | cut -d' ' -f1) $(printf '%s' "$xy" | cut -d' ' -f2) >/dev/null 2>&1 || true
-      sleep 6
+    capture "$tag-boost-walk-$i"
+    walk=$(dl_texts "$tag-boost-walk-$i")
+    net=0
+    case "$walk" in *سيرفر*) case "$walk" in *الجلسات*) net=1 ;; esac ;; esac
+    if [ "$net" = 1 ]; then
+      echo "-- [boost-$tag] step $i of the walk is the network screen: it carries «أفضل سيرفر» and «آخر الجلسات» together"
       break
     fi
-    echo "-- [boost-$tag] attempt $i: no network/profile control on this screen; its labels are: $(boost_labels)"
-    adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 4)) 300 >/dev/null 2>&1 || true
-    sleep 3
+    echo "-- [boost-$tag] step $i is not the network screen; it starts with: $(printf '%s' "$walk" | cut -c1-110)"
+    adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 2)) 300 >/dev/null 2>&1 || true
+    sleep 2
   done
   capture "$tag-boost-02-network"
   echo "-- [boost-$tag] the screen after the network entry: $(dl_texts "$tag-boost-02-network")"
