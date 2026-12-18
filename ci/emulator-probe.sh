@@ -1547,6 +1547,19 @@ boost_review() { # $1 = tag
   tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "تخطي" "Skip" "OK" "Allow" >/dev/null 2>&1 || true
   sleep 3
   capture "$tag-boost-01-open"
+  echo "-- [boost-$tag] the shield has to be started before any network screen exists"
+  if tap_any_text "ابدأ" "Start" >/dev/null 2>&1; then
+    echo "-- [boost-$tag] tapped «ابدأ»"
+    sleep 5
+    # the VPN consent is the app's own gateway to the network profile
+    tap_any_text "موافق" "حسنًا" "OK" "Allow" "السماح" >/dev/null 2>&1 || true
+    sleep 4
+    capture "$tag-boost-01b-after-start"
+    echo "-- [boost-$tag] after «ابدأ» and the VPN consent: $(dl_texts "$tag-boost-01b-after-start")"
+    echo "-- [boost-$tag] its labels: $(boost_labels)"
+  else
+    echo "-- [boost-$tag] no «ابدأ» on the first screen"
+  fi
   echo "-- [boost-$tag] the first screen: $(dl_texts "$tag-boost-01-open")"
   echo "-- [boost-$tag] every labelled node on the first screen: $(boost_labels)"
   while [ "$i" -lt 4 ]; do

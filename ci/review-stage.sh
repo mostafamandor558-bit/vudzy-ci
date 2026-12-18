@@ -107,7 +107,16 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   adb logcat -b all -c >/dev/null 2>&1 || true
   before=$(mktemp); after=$(mktemp)
   adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$before"
-  echo "-- [$label] install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -1)"
+  local inst
+  inst=$(adb install -r -g "$apk" 2>&1 | tr -d '\r')
+  echo "-- [$label] install said: $(printf '%s' "$inst" | tr '\n' '|' | head -c 400)"
+  case "$inst" in
+    *Success*) ;;
+    *) echo "-- [$label] the first install did not say Success; retrying once without streaming"
+       inst=$(adb install -r -g --no-streaming "$apk" 2>&1 | tr -d '\r')
+       echo "-- [$label] the retry said: $(printf '%s' "$inst" | tr '\n' '|' | head -c 400)" ;;
+  esac
+  echo "-- [$label] free space on the device: $(adb shell df -h /data 2>/dev/null | tr -d '\r' | tail -1)"
   adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$after"
   pkg=$(comm -13 "$before" "$after" | head -1)
   rm -f "$before" "$after"
