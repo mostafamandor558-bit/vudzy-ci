@@ -262,7 +262,7 @@ if mode=='row':
     if len(choices)!=1: raise SystemExit(1)
     print(*next(iter(choices))); raise SystemExit(0)
 if mode=='field':
-    fields=[n for n in root.iter('node') if (n.get('class') or '').endswith('EditText') and n.get('enabled')=='true' and not (n.get('text') or '').strip() and box(n)]
+    fields=[n for n in root.iter('node') if (n.get('class') or '').endswith('EditText') and n.get('enabled')=='true' and norm(n.get('text')) in {'',norm('اسم المجلد الجديد'),norm('Folder name'),norm('New folder name')} and box(n)]
     if len(fields)!=1: raise SystemExit(1)
     print(*center(box(fields[0]))); raise SystemExit(0)
 want={norm(s) for s in want}
@@ -377,29 +377,32 @@ rv_player_move_only() {
   capture rv-player-move-sheet
   echo "-- [player] sheet: $(dl_texts rv-player-move-sheet)"
   if ! dl_texts rv-player-move-sheet | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
-  hit=$(rv_player_exact_control rv-player-move-sheet button Download 'التنزيلات')
-  if [ -z "$hit" ]; then
-    pm_sheet_up; sleep 2
-    capture rv-player-move-parent
-    hit=$(rv_player_exact_control rv-player-move-parent button Download 'التنزيلات')
-    if [ -z "$hit" ]; then
-      hit=$(rv_player_exact_control rv-player-move-parent field)
-      if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique Download folder or destination field'; return 1; fi
-      adb shell input text Download || return 1
-    else
-      rv_player_tap_xy "$hit" || return 1
-    fi
-  else
-    rv_player_tap_xy "$hit" || return 1
-  fi
+  hit=$(rv_player_exact_control rv-player-move-sheet button '+ مجلد جديد…' '+ New folder…')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact New folder control not found'; return 1; fi
   sleep 2
+  capture rv-player-move-new-folder
+  echo "-- [player] new folder dialog: $(dl_texts rv-player-move-new-folder)"
+  hit=$(rv_player_exact_control rv-player-move-new-folder field)
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique folder name field'; shot_b64_full rv-player-move-new-folder || true; return 1; fi
+  adb shell input text Download || return 1
+  sleep 1
   capture rv-player-move-download
-  echo "-- [player] Download picked: $(dl_texts rv-player-move-download)"
-  if ! dl_texts rv-player-move-download | grep -qiE 'Download|التنزيلات'; then echo '-- [player] NOT MEASURED: no Download selection evidence'; return 1; fi
+  echo "-- [player] new folder field after typing: $(dl_texts rv-player-move-download)"
+  if ! dl_texts rv-player-move-download | grep -qiE '(^|\|)Download(\||$)'; then echo '-- [player] NOT MEASURED: the folder-name field did not show Download'; return 1; fi
   prior=$(rv_player_read_move_log "$pkg" | wc -l)
   adb logcat -b all -c || true
-  hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact confirmation control not found'; return 1; fi
+  # vc214's new-folder prompt uses the shorter label «نقل». If it returns
+  # to the main picker instead of committing, confirm «نقل هنا» there.
+  hit=$(rv_player_exact_control rv-player-move-download button 'نقل' 'Move')
+  if [ -z "$hit" ]; then hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here'); fi
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact new-folder move confirmation not found'; return 1; fi
+  sleep 3
+  capture rv-player-move-after-new-confirm
+  echo "-- [player] after new-folder confirmation: $(dl_texts rv-player-move-after-new-confirm)"
+  if ! adb shell test -f "$dst" && dl_texts rv-player-move-after-new-confirm | grep -qiE 'Download|التنزيلات'; then
+    hit=$(rv_player_exact_control rv-player-move-after-new-confirm button 'نقل هنا' 'Move here')
+    if [ -n "$hit" ]; then rv_player_tap_xy "$hit" || return 1; fi
+  fi
   local attempt
   for attempt in {1..12}; do
     sleep 2
@@ -407,6 +410,7 @@ rv_player_move_only() {
     [ "$got" = "$size" ] && break
   done
   capture rv-player-move-result
+  shot_b64_full rv-player-move-result || true
   echo "-- [player] after confirmation: $(dl_texts rv-player-move-result)"
   got=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
   local original=absent
