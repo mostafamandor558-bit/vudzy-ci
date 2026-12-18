@@ -1208,6 +1208,12 @@ player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of t
       fg=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
       case "$fg" in
         *"$PLAYER_PKG"*) ;;
+        *ImmersiveModeConfirmation*)
+           echo "-- [sweep] the full-screen cling has the focus before tap $i; dismissing it"
+           adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
+           tap_any_text "Got it" "فهمت" "تم" >/dev/null 2>&1 || true
+           adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
+           sleep 2 ;;
         *) echo "-- [sweep] the app left the foreground before tap $i ($fg); opening the clip again"
            adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1 || true
            sleep 6 ;;
@@ -1236,8 +1242,11 @@ player_subs() { # $1 = tag: the translation job, then samples past 60 seconds
   ends0=$(adb shell "grep -c 'job ended' /data/data/$PLAYER_PKG/files/job.log 2>/dev/null" | tr -d '\r'); ends0=${ends0:-0}
   adb shell am force-stop "$PLAYER_PKG" >/dev/null 2>&1 || true; sleep 2
   adb logcat -b all -c >/dev/null 2>&1 || true
+  # the full-screen cling steals the focus on a fresh image and eats every tap after it
+  adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
   adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1
   sleep 8
+  if tap_any_text "Got it" "فهمت" "تم" >/dev/null 2>&1; then echo "-- the full-screen cling was on screen and was dismissed"; sleep 2; fi
   player_surface_state "$tag-01-after-load"
   if ! player_open_sheet "$tag"; then
     echo "-- [player-$tag] VERDICT check 1: NOT MEASURED — the options sheet was never opened, so the translation was never asked for"
