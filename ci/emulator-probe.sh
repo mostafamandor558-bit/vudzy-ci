@@ -1621,10 +1621,9 @@ boost_review() { # $1 = tag
   echo "-- [boost-$tag] every labelled node on the first screen: $(boost_labels)"
   echo "-- [boost-$tag] the page is long; walk it from the top and stop on the screen that carries both ping markers"
   adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 200 >/dev/null 2>&1 || true
-  adb shell input swipe $((W / 2)) $((H / 4)) $((W / 2)) $((H * 3 / 4)) 200 >/dev/null 2>&1 || true
   sleep 2
   i=0
-  while [ "$i" -lt 8 ]; do
+  while [ "$i" -lt 16 ]; do
     i=$((i + 1))
     capture "$tag-boost-walk-$i"
     walk=$(dl_texts "$tag-boost-walk-$i")
@@ -1635,7 +1634,7 @@ boost_review() { # $1 = tag
       break
     fi
     echo "-- [boost-$tag] step $i is not the network screen; it starts with: $(printf '%s' "$walk" | cut -c1-110)"
-    adb shell input swipe $((W / 2)) $((H * 3 / 4)) $((W / 2)) $((H / 2)) 300 >/dev/null 2>&1 || true
+    adb shell input swipe $((W / 2)) $((H * 85 / 100)) $((W / 2)) $((H * 15 / 100)) 300 >/dev/null 2>&1 || true
     sleep 2
   done
   capture "$tag-boost-02-network"
