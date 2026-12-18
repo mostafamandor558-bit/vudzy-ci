@@ -156,6 +156,13 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
     return 1
   fi
   echo "-- [$label] the device is running exactly the build the manifest names (sha256 and versionCode agree)"
+  # some apps do nothing at all until their own accessibility service is on (clicker says so on its first screen)
+  case "$label" in
+    clicker)
+      adb shell settings put secure enabled_accessibility_services "$pkg/com.mandor.vudzyclicker.ClickService" >/dev/null 2>&1 || true
+      adb shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+      echo "-- [$label] the accessibility service before the launch: enabled=$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r') services=$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" ;;
+  esac
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 12
@@ -252,16 +259,25 @@ run_review() {
   source ci/player-review.sh
   if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
   say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"
-  local rc=0 ran=0
+  local rc=0 ran=0 hw=0 arc
   while IFS='|' read -r label url sha size wantvc <&3; do
     [ -n "$label" ] || continue
     case "$label" in \#*) continue ;; esac
     [ "$label" = fixture ] && continue
     ran=$((ran + 1))
-    rv_app "$label" "$url" "$sha" "$size" "$wantvc" || rc=1
+    rv_app "$label" "$url" "$sha" "$size" "$wantvc"; arc=$?
+    case "$arc" in
+      0) ;;
+      2) hw=$((hw + 1))
+         echo "-- [$label] this app is NOT MEASURED on this emulator for a hardware reason (see above). It is not a pass, and it does not turn the job red." ;;
+      *) rc=1 ;;
+    esac
     echo
   done 3< ci/review-manifest.txt
-  say "review round done: $ran app(s) attempted, verdict rc=$rc"
+  say "review round done: $ran app(s) attempted, $((ran - hw)) measured, $hw skipped for hardware (NOT MEASURED, never a pass), verdict rc=$rc"
+  if [ "$hw" -gt 0 ]; then
+    echo "-- NOTE: $hw app(s) were NOT MEASURED because of the emulator's hardware, not because of the build. They are not counted as a pass."
+  fi
   if [ "$ran" -eq 0 ]; then
     echo "-- FAIL: the manifest named no app, so nothing was measured"
     return 1

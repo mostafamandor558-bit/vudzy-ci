@@ -1560,6 +1560,9 @@ boost_review() { # $1 = tag
   say "boost[$tag]: open the app and reach the network profile screen"
   adb logcat -b all -c >/dev/null 2>&1 || true
   adb shell am force-stop "$BOOST_PKG" >/dev/null 2>&1 || true; sleep 2
+  # the shield cannot start without Android's VPN consent; grant the app-op so the dialog never stands in the way
+  adb shell appops set "$BOOST_PKG" ACTIVATE_VPN allow >/dev/null 2>&1 || true
+  echo "-- [boost-$tag] the VPN app-op before the launch: $(adb shell appops get "$BOOST_PKG" ACTIVATE_VPN 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
   adb shell monkey -p "$BOOST_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 10
   tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "تخطي" "Skip" "OK" "Allow" >/dev/null 2>&1 || true
   sleep 3
@@ -1571,8 +1574,14 @@ boost_review() { # $1 = tag
     capture "$tag-boost-01b-vpn-consent"
     echo "-- [boost-$tag] the system VPN consent says: $(dl_texts "$tag-boost-01b-vpn-consent")"
     tap_any_text "موافق" "أوافق" "حسنًا" "حسنا" "OK" "Allow" "السماح" >/dev/null 2>&1 || true
-    sleep 4
-    echo "-- [boost-$tag] the app after the consent: $(dl_texts "$tag-boost-01b-vpn-consent")"
+    sleep 5
+    capture "$tag-boost-01b2-after-consent"
+    case "$(dl_texts "$tag-boost-01b2-after-consent")" in
+      *"Connection request"*) echo "-- [boost-$tag] the consent dialog is STILL up after the OK tap; tapping «OK» once more"
+        tap_any_text "OK" "موافق" >/dev/null 2>&1 || true; sleep 5
+        capture "$tag-boost-01b3-after-consent2" ;;
+    esac
+    echo "-- [boost-$tag] the app after the consent: $(dl_texts "$tag-boost-01b3-after-consent2" 2>/dev/null || dl_texts "$tag-boost-01b2-after-consent")"
   else
     echo "-- [boost-$tag] no «اسمح بالـVPN» button on this screen"
   fi
@@ -1581,6 +1590,10 @@ boost_review() { # $1 = tag
     sleep 6
     capture "$tag-boost-01c-after-start"
     echo "-- [boost-$tag] after «ابدأ»: $(dl_texts "$tag-boost-01c-after-start")"
+    case "$(dl_texts "$tag-boost-01c-after-start")" in
+      *"الدرع شغال"*) echo "-- [boost-$tag] the shield is RUNNING: «الدرع شغال» is on the screen" ;;
+      *) echo "-- [boost-$tag] the shield is still not running after «ابدأ»: «الدرع شغال» is not on the screen" ;;
+    esac
     echo "-- [boost-$tag] its labels: $(boost_labels)"
   else
     echo "-- [boost-$tag] no «ابدأ» on this screen"
@@ -1616,14 +1629,24 @@ boost_review() { # $1 = tag
   texts=$(dl_texts "$tag-boost-02-network")
   net=0
   case "$texts" in
-    *الشبكة*|*شبكة*|*بروفايل*|*الملف*|*network*|*Network*|*profile*|*Profile*) net=1 ;;
+    *الشبكة*|*شبكة*|*بروفايل*|*الملف*|*أفضل*|*الجلسات*|*نقطة*|*البينج*|*بينج*|*network*|*Network*|*profile*|*Profile*|*server*|*Server*) net=1 ;;
   esac
+  if [ "$net" = 1 ]; then echo "-- [boost-$tag] this is the network screen: its own words name servers or pings"; fi
   if [ "$net" = 0 ]; then
     echo "-- [boost-$tag] VERDICT boost network profile: NOT MEASURED — the app never showed a screen whose labels name the network profile, so nothing was asserted (the screens it did show are above)"
     echo "-- [boost-$tag] the BoostNet lines so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'BoostNet' | tail -10 | tr '\n' '|' | head -c 600)"
     return 1
   fi
-  say "boost[$tag]: the app's own log, and the two lines the builder named"
+  say "boost[$tag]: force a network change, then read the app's own log"
+  echo "-- [boost-$tag] the handover lines only appear when the network changes during a session, so the emulator changes it now"
+  adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || adb shell svc wifi disable >/dev/null 2>&1 || true
+  sleep 8
+  echo "-- [boost-$tag] the app while the network is off: $(dl_texts "$tag-boost-02b-network-off" 2>/dev/null || echo '(not captured)')"
+  capture "$tag-boost-02b-network-off"
+  adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || adb shell svc wifi enable >/dev/null 2>&1 || true
+  sleep 10
+  capture "$tag-boost-02c-network-back"
+  echo "-- [boost-$tag] the app after the network came back: $(dl_texts "$tag-boost-02c-network-back")"
   sleep 6
   lines1=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a 'handover during settle' | tail -5)
   lines2=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'net change gen=' | tail -5)
