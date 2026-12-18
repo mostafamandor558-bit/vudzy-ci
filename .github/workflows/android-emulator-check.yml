@@ -25,6 +25,8 @@ jobs:
   emulator:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      PROFILE: api33-pixel6
     steps:
       - uses: actions/checkout@v4
 
@@ -52,7 +54,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-33-x86_64-review
+          key: avd-api33-pixel6
 
       - name: Create the AVD snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -61,6 +63,7 @@ jobs:
           api-level: 33
           target: google_apis
           arch: x86_64
+          profile: pixel_6
           force-avd-creation: false
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
           disable-animations: false
@@ -75,6 +78,7 @@ jobs:
           api-level: 33
           target: google_apis
           arch: x86_64
+          profile: pixel_6
           force-avd-creation: false
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
           disable-animations: true
