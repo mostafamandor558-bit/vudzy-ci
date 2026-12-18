@@ -342,44 +342,81 @@ rv_player_open_move() {
   if [[ "$row" != *"_display_name=$PLAYER_CLIP,"* || "$row" != *"_size=$size,"* || "$row" != *is_pending=0* ]]; then
     echo '-- [player] NOT MEASURED (fixture): source MediaStore row never reached expected size and is_pending=0'; return 1
   fi
-  # Stay in the playback activity for this scenario; never force-stop or open the library.
-  RV_PLAYER_URI="file://$src"
-  adb shell settings put secure immersive_mode_confirmations confirmed || true
-  if ! adb shell am start -W -a android.intent.action.VIEW -d "$RV_PLAYER_URI" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
-    echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
-  fi
-  sleep 3
-  rv_player_capture "$tag-playback" || return 1
-  echo "-- [player] direct playback screen: $(dl_texts "$tag-playback")"
-  hit=$(rv_player_exact_control "$tag-playback" button 'نقل إلى مجلد…' 'Move to folder…')
-  if [ -z "$hit" ]; then
-    # The player can hide the controls until the video surface is tapped once.
-    adb shell input tap "$((W / 2))" "$((H / 2))" || return 1
-    rv_player_capture "$tag-playback-controls" || return 1
-    hit=$(rv_player_exact_control "$tag-playback-controls" button 'نقل إلى مجلد…' 'Move to folder…')
-    if [ -z "$hit" ]; then
-      local menu
-      menu=$(rv_player_exact_control "$tag-playback-controls" button '⋮' 'More options' 'المزيد' 'خيارات')
-      if [ -n "$menu" ] && rv_player_tap_xy "$menu"; then
-        sleep 1
-        rv_player_capture "$tag-playback-menu" || return 1
-        echo "-- [player] playback menu: $(dl_texts "$tag-playback-menu")"
-        hit=$(rv_player_exact_control "$tag-playback-menu" button 'نقل إلى مجلد…' 'Move to folder…')
-        if [ -z "$hit" ]; then shot_b64_full "$tag-playback-menu" || true; fi
-      else
-        shot_b64_full "$tag-playback-controls" || true
-      fi
-    fi
-  fi
-  if ! rv_player_tap_xy "$hit"; then
-    echo '-- [player] NOT MEASURED: the exact Move to folder action was not exposed inside playback; the library was not opened'
+  # Start the app normally into its library: no playback intent, Back or force-stop.
+  RV_PLAYER_PACKAGE="$pkg"
+  local launched focus
+  launched=$(adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" 2>&1)
+  echo "-- [player] normal launch: $launched"
+  for pass in 1 2 3; do
+    sleep 5
+    focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+    echo "-- [player] normal launch wait ${pass}x5s: $focus"
+    [[ "$focus" == *"$pkg/"* ]] && break
+  done
+  # Capture even if Player never becomes foreground; a home screen must not be
+  # reported as if it were the app's library or a media-permission prompt.
+  capture "$tag-library"
+  if [[ "$focus" != *"$pkg/"* ]]; then
+    echo "-- [player] NOT MEASURED: normal launcher intent did not bring library to foreground; pid=$(adb shell pidof "$pkg")"
+    adb shell dumpsys activity exit-info "$pkg" | tail -30 || true
+    shot_b64_full "$tag-library" || true
     return 1
   fi
-  echo "-- [player] tapped the exact Move to folder action inside playback at $hit"
+  echo "-- [player] library: $(dl_texts "$tag-library")"
+  shot_b64_full "$tag-library" || true
+  local active="$tag-library" access_xy os_focus
+  if dl_texts "$active" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
+    access_xy=$(rv_player_exact_control "$active" button 'مفيش فيديوهات… امنح صلاحية الوصول للوسائط' 'امنح صلاحية الوصول للوسائط')
+    if rv_player_tap_xy "$access_xy" || tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
+      sleep 2
+      capture "$tag-permission"
+      echo "-- [player] permission UI: $(dl_texts "$tag-permission")"
+      os_focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+      case "$os_focus" in *permissioncontroller*|*packageinstaller*)
+        tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true;;
+      esac
+      sleep 3
+      rv_player_capture "$tag-library-after-permission" || return 1
+      active="$tag-library-after-permission"
+    fi
+  fi
+  if ! dl_texts "$active" | grep -qF "${PLAYER_CLIP%.mp4}"; then
+    hit=$(rv_player_exact_control "$active" button Movies 'الأفلام' Videos)
+    if [ -z "$hit" ]; then
+      hit=$(rv_player_exact_control "$active" button 'الملفات' Files)
+      if rv_player_tap_xy "$hit"; then
+        sleep 2
+        rv_player_capture "$tag-files" || return 1
+        active="$tag-files"
+        echo "-- [player] in-app Files tab: $(dl_texts "$active")"
+        shot_b64_full "$active" || true
+      else
+        echo '-- [player] Files tab not found; see library screenshot'
+      fi
+      hit=$(rv_player_exact_control "$active" button Movies 'الأفلام' Videos)
+    fi
+    if [ -n "$hit" ]; then rv_player_tap_xy "$hit" || return 1; sleep 2; fi
+  fi
+  rv_player_capture "$tag-videos" || return 1
+  echo "-- [player] library video list: $(dl_texts "$tag-videos")"
+  hit=$(rv_player_exact_control "$tag-videos" row "$PLAYER_CLIP")
+  if ! rv_player_tap_xy "$hit"; then
+    echo '-- [player] NOT MEASURED: no unique menu button for the seeded video in the library or Files'
+    shot_b64_full "$tag-videos" || true
+    return 1
+  fi
+  echo "-- [player] tapped fixture row menu at $hit"
+  sleep 2
+  rv_player_capture "$tag-menu" || return 1
+  echo "-- [player] row menu: $(dl_texts "$tag-menu")"
+  hit=$(rv_player_exact_control "$tag-menu" button 'نقل إلى مجلد…' 'Move to folder…')
+  if ! rv_player_tap_xy "$hit"; then
+    echo '-- [player] NOT MEASURED: no unique tap point for the exact Move to folder label'; shot_b64_full "$tag-menu" || true; return 1
+  fi
   sleep 2
   rv_player_capture "$tag-sheet" || return 1
   echo "-- [player] sheet: $(dl_texts "$tag-sheet")"
-  if ! dl_texts "$tag-sheet" | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
+  if ! dl_texts "$tag-sheet" | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; shot_b64_full "$tag-sheet" || true; return 1; fi
 }
 
 rv_player_foreground() {
@@ -388,7 +425,7 @@ rv_player_foreground() {
     focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
     echo "-- [player] before evidence: $focus"
     if [[ "$focus" == *'app.vd.player/'* ]]; then return 0; fi
-    adb shell am start -W -f 0x20000000 -a android.intent.action.VIEW -d "$RV_PLAYER_URI" -t video/mp4 -n app.vd.player/app.vp.PlayerActivity || true
+    adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$RV_PLAYER_PACKAGE" || true
     sleep 2
   done
   echo '-- [player] NOT MEASURED: could not bring Player back after bounded retries'
@@ -396,7 +433,7 @@ rv_player_foreground() {
 }
 
 rv_player_capture() {
-  rv_player_foreground || return 1
+  if ! rv_player_foreground; then shot "$1"; shot_b64_full "$1" || true; return 1; fi
   capture "$1"
 }
 
