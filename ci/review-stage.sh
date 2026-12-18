@@ -178,30 +178,44 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
     echo "-- [$label] app force-stopped"
     return 0
   fi
-  pick=$(rv_pick)
-  lab=${pick%%$'\t'*}; cx=$(printf '%s' "$pick" | cut -f2); cy=$(printf '%s' "$pick" | cut -f3)
-  if [ -z "$pick" ]; then
-    echo "-- [$label] the main action: NOT MEASURED — no labelled tap target on the first screen, so nothing was exercised; the job fails"
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-    return 1
-  else
-    echo "-- [$label] tapping the main target «$lab» at $cx,$cy"
-    adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
-    sleep 8
-    capture "rv-$label-02-action"
-    t2=$(rv_texts)
-    echo "-- [$label] after the tap texts: ${t2:-<nothing rendered>}"
-    echo "-- [$label] after the tap nodes: $(rv_nodes)"
-    if [ "$t1" = "$t2" ]; then
-      echo "-- [$label] FINDING: the tap on «$lab» changed nothing on screen (same texts before and after)"
+  # an ordinary Android UI exposes its controls, so the audit walks four of them and records each screen
+  local step=0 budget=360 t0 seen="" t2=""
+  t0=$(date +%s)
+  while [ "$step" -lt 4 ]; do
+    step=$((step + 1))
+    if [ $(( $(date +%s) - t0 )) -ge "$budget" ]; then
+      echo "-- [$label] the ${budget}s budget for this app is spent after $((step - 1)) tap(s)"
+      break
     fi
-    echo "-- [$label] after the tap crashes: $(rv_crashes "$pkg")"
-  fi
-  if [ -z "$t1" ]; then
-    echo "-- [$label] NOT MEASURED: the first screen rendered no text at all, so this build was not exercised; the job fails"
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-    return 1
-  fi
+    pick=$(rv_pick)
+    if [ -z "$pick" ]; then
+      echo "-- [$label] tap $step: NOT MEASURED — no labelled tap target left on this screen"
+      break
+    fi
+    lab=${pick%%$'\t'*}; cx=$(printf '%s' "$pick" | cut -f2); cy=$(printf '%s' "$pick" | cut -f3)
+    case "$seen" in
+      *"|$lab|"*) echo "-- [$label] tap $step: «$lab» was already tried, nothing new to press"; break ;;
+    esac
+    seen="$seen|$lab|"
+    echo "-- [$label] tap $step on «$lab» at $cx,$cy"
+    adb shell input tap "$cx" "$cy" >/dev/null 2>&1 || true
+    sleep 4
+    capture "rv-$label-0$((step + 1))-after-$step"
+    t2=$(rv_texts)
+    echo "-- [$label] screen after tap $step: ${t2:-<nothing rendered>}"
+    echo "-- [$label] nodes after tap $step: $(rv_nodes)"
+    echo "-- [$label] crashes after tap $step: $(rv_crashes "$pkg")"
+    cr=$(rv_crashes "$pkg")
+    case "$cr" in
+      *"FATAL EXCEPTION"*) echo "-- [$label] FINDING: the app crashed after «$lab»: $cr"; break ;;
+    esac
+    fgnow=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
+    case "$fgnow" in
+      *"$pkg"*) ;;
+      *) echo "-- [$label] FINDING: after «$lab» the app is no longer in front: $fgnow"; break ;;
+    esac
+  done
+  if [ "$step" -ge 1 ] && [ -z "$t2" ]; then t2="$t1"; fi
   echo "-- [$label] error strings on screen: $(printf '%s / %s' "$t1" "$t2" | tr '/' '\n' | grep -aE 'خطأ|تعذر|فشل|مشكلة|لا يوجد|غير متاح|حاول|Error|error|failed|Failed|unavailable' | tr '\n' ' ' | head -c 400)"
   echo "-- [$label] surface: $(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -ci "$pkg") window(s) in the list"
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true

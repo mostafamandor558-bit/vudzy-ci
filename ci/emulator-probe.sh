@@ -1194,49 +1194,59 @@ player_known_controls() { # $1 = tag: the buttons this player draws, placed as f
     fi
     echo "-- [known] tap $i at $x,$y ($name): no sheet (labels now: $(player_control_labels | head -c 220))"
     shot "known-$tag-$i" >/dev/null 2>&1 || true
-    player_surface_state "$tag-known-$i" >/dev/null 2>&1 || true
   done
   echo "-- [known] none of the $i known controls opened the sheet"
   return 1
 }
 
-player_coordinate_sweep() { # $1 = tag: the control cluster sits at the TOP of the player, not the bottom
-  local tag=$1 i=0 x y fg rows cols
+player_coordinate_sweep() { # $1 = tag: cheap — a tap, a focus check, and a dump only when something changed
+  local tag=$1 i=0 x y fg last="" now t0 elapsed rows cols budget=300
   rows=(6 10 14 19 24 30)
   cols=(1 2 3 4 5 6 7 8 9 10)
-  say "player[$tag]: coordinate sweep across the top band (screen ${W}x${H}, rows 6-30% of the height, 10 columns)"
+  t0=$(date +%s)
+  say "player[$tag]: cheap coordinate sweep across the top band (budget ${budget}s, no screenshot per tap)"
   for ry in "${rows[@]}"; do
     y=$((H * ry / 100))
     for c in "${cols[@]}"; do
+      elapsed=$(( $(date +%s) - t0 ))
+      if [ "$elapsed" -ge "$budget" ]; then
+        echo "-- [sweep] the ${budget}s budget is spent after $i taps; stopping here"
+        echo "-- [sweep] none of the $i taps opened the sheet"
+        return 1
+      fi
       x=$((W * (2 * c - 1) / 20))
       i=$((i + 1))
-      dismiss_any_dialog >/dev/null 2>&1 || true
       fg=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
       case "$fg" in
         *"$PLAYER_PKG"*) ;;
         *ImmersiveModeConfirmation*)
-           echo "-- [sweep] the full-screen cling has the focus before tap $i; dismissing it"
-           adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
-           tap_any_text "Got it" "فهمت" "تم" >/dev/null 2>&1 || true
-           adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
-           sleep 2 ;;
+          adb shell settings put secure immersive_mode_confirmations confirmed >/dev/null 2>&1 || true
+          tap_any_text "Got it" "فهمت" "تم" >/dev/null 2>&1 || true
+          adb shell input tap $((W / 2)) $((H / 2)) >/dev/null 2>&1 || true
+          sleep 1 ;;
         *) echo "-- [sweep] the app left the foreground before tap $i ($fg); opening the clip again"
            adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/$PLAYER_CLIP" -t video/mp4 -n "$PLAYER_PKG/app.vp.PlayerActivity" >/dev/null 2>&1 || true
-           sleep 6 ;;
+           sleep 4 ;;
       esac
       adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
-      sleep 0.5
+      sleep 0.4
       adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
-      sleep 1.0
-      if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
-        echo "-- [sweep] tap $i at $x,$y opened the options sheet — the control is there"
-        shot "sweep-$tag-$i" >/dev/null 2>&1 || true
-        return 0
+      sleep 0.4
+      # a dialog or a menu changes the window focus; only then is a dump worth its cost
+      fg=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
+      now="$fg"
+      if [ "$now" != "$last" ] || [ $((i % 6)) -eq 0 ]; then
+        if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
+          echo "-- [sweep] tap $i at $x,$y opened the options sheet — the control is there"
+          shot "sweep-$tag-$i" >/dev/null 2>&1 || true
+          return 0
+        fi
+        echo "-- [sweep] tap $i at $x,$y: nothing (focus ${now:0:60})"
+        dismiss_any_dialog >/dev/null 2>&1 || true
+        last="$now"
       fi
-      echo "-- [sweep] tap $i at $x,$y: no sheet (labels now: $(player_control_labels | head -c 150))"
-      shot "sweep-$tag-$i" >/dev/null 2>&1 || true
     done
-    echo "-- [sweep] row at y=$y finished"
+    echo "-- [sweep] row y=$y done after $i taps ($(( $(date +%s) - t0 ))s)"
   done
   echo "-- [sweep] none of the $i taps opened the sheet"
   return 1

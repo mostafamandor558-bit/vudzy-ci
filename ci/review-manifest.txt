@@ -1,2 +1,6 @@
-player|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-vc208/VudzyPlayer-1.26.47-vc208.apk|1275f82fccd4f2b8b6f3565352d2e68fd83d9512fb968fadd6ffda18a848a930|16098847|208
+scores|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/scores-vc54/VudzyScores-1.7.30-vc54.apk|bb19d90c293e6b295fb5a984344ccf51c2c478f4e5fe38e7896ce463ca0dcd7b|1614301|54
+clicker|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/clicker-vc41/VudzyClicker-1.1.29-vc41.apk|90e33f6de010455f6c46e31da65816e12c0ace8d0037036ed1a111b948456b3e|222279|41
+boost|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/boost-vc73/VudzyBoost-1.10.28-vc73.apk|9de40b4c45a79edcfdee641198cab426cc2c79174a3246279504649d358268ad|1638647|73
+ai|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-vc14/VudzyAI-1.14-vc14.apk|a9e486b2d827d97701c54c9db62080c815abda630cc5abb2a4b53c4b43bc71a6|363309|14
+tube|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tube-vc90/VudzyTube-5.11.64-vc90.apk|72b34a2461888e903fcef8c559fb4056fb6c8cddbf7f74e09cd2230dd74bb750|59442248|90
 fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
