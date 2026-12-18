@@ -267,9 +267,31 @@ rv_player_move_only() {
   tap_any_text "موافق" "أوافق" "OK" "حسنا" >/dev/null 2>&1 || true
   capture rv-player-move-folders
   echo "-- [player] folders: $(dl_texts rv-player-move-folders)"
+  if dl_texts rv-player-move-folders | grep -qF 'امنح صلاحية الوصول للوسائط'; then
+    if tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
+      sleep 2
+      capture rv-player-move-permission
+      echo "-- [player] media permission UI: $(dl_texts rv-player-move-permission)"
+      tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true
+      sleep 3
+      capture rv-player-move-folders
+    fi
+  fi
   if ! dl_texts rv-player-move-folders | grep -qF "${PLAYER_CLIP%.mp4}"; then
-    hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click 'فيديو'); [ -n "$hit" ] || hit=$(pm_click Videos)
-    if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: cannot locate Movies/video list'; return 1; fi
+    hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click Videos)
+    if [ -z "$hit" ]; then
+      # The library can say it has no videos even when the fixture plays by path.
+      # Try the app's own Files tab without assuming the MediaStore list loaded.
+      if tap_any_text 'الملفات' 'Files' >/dev/null 2>&1; then
+        sleep 3
+        capture rv-player-move-files
+        echo "-- [player] app Files tab: $(dl_texts rv-player-move-files)"
+        if dl_texts rv-player-move-files | grep -qF "${PLAYER_CLIP%.mp4}"; then hit=fixture-visible; else
+          hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click 'الأفلام')
+        fi
+      fi
+      if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: cannot locate Movies/video list after permission and Files fallback'; return 1; fi
+    fi
     sleep 4
   fi
   capture rv-player-move-videos
