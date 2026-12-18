@@ -345,7 +345,7 @@ rv_player_open_move() {
   # Start the app normally into its library: no playback intent, Back or force-stop.
   RV_PLAYER_PACKAGE="$pkg"
   local launched focus
-  launched=$(adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$pkg" 2>&1)
+  launched=$(adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$pkg/app.vp.MainActivity" 2>&1)
   echo "-- [player] normal launch: $launched"
   for pass in 1 2 3; do
     sleep 5
@@ -425,7 +425,7 @@ rv_player_foreground() {
     focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
     echo "-- [player] before evidence: $focus"
     if [[ "$focus" == *'app.vd.player/'* ]]; then return 0; fi
-    adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$RV_PLAYER_PACKAGE" || true
+    adb shell am start -W -f 0x20000000 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$RV_PLAYER_PACKAGE/app.vp.MainActivity" || true
     sleep 2
   done
   echo '-- [player] NOT MEASURED: could not bring Player back after bounded retries'
