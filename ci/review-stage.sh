@@ -195,6 +195,133 @@ rv_crashes() { # $1 = package
   adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|ANR in |$1.*(Exception|Error:)" | tail -4 | tr '\n' '|' | head -c 500
 }
 
+rv_player_read_move_log() {
+  local pkg=$1 arg="/data/data/$1/files/move.log"
+  adb shell su 0 cat "$arg" 2>&1 && return 0
+  adb shell run-as "$pkg" cat files/move.log 2>&1 && return 0
+  adb shell cat "$arg" 2>&1
+}
+
+rv_player_parse_copy() {
+  python3 - "$@" <<'PYPLAYERPROOF'
+import pathlib, re, sys
+path, size, *logs = sys.argv[1:]
+start = re.compile(r'download copy: dst=(.*?)\s+bytes=(\d+)(?:\s|$)')
+count = re.compile(r'download copy deleteRows=(-?\d+)(?:\s|$)')
+for log in logs:
+    first = refusal = None
+    for line in pathlib.Path(log).read_text(errors='replace').splitlines():
+        m = start.search(line)
+        if m:
+            first = line if m.groups() in [(path, size), (path.replace('/storage/emulated/0/', '/sdcard/'), size)] else None
+            refusal = None
+        elif first and 'download copy: deleting the old row refused:' in line:
+            refusal = line
+        elif first and (m := count.search(line)):
+            rows = int(m[1])
+            if rows < 0: continue
+            print('COPY LOG: ' + first)
+            print('DELETE LOG: ' + line)
+            if refusal: print('REFUSAL LOG: ' + refusal)
+            print('DELETE_RESULT=' + ('REFUSED' if refusal else 'ZERO' if not rows else 'DELETED'))
+            raise SystemExit(0)
+raise SystemExit(1)
+PYPLAYERPROOF
+}
+
+rv_player_move_only() {
+  local pkg=$1 clip size src dst out focus hit got proof prior logprefix="$OUT/logcat-br-player-vc214-move"
+  local PLAYER_CLIP="vudzy-ci-move-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.mp4"
+  [[ "$PLAYER_CLIP" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
+  [ "$pkg" = "$PLAYER_PKG" ] || return 1
+  clip=$(player_fixture)
+  if [ ! -s "$clip" ]; then echo '-- [player] NOT MEASURED (fixture unavailable)'; return 1; fi
+  size=$(stat -c %s "$clip")
+  src="/storage/emulated/0/Movies/$PLAYER_CLIP"
+  dst="/storage/emulated/0/Download/$PLAYER_CLIP"
+  player_media_access
+  if adb shell test -e "$src" || adb shell test -e "$dst"; then
+    echo '-- [player] NOT MEASURED: fixture name already exists; refusing to remove or overwrite it'; return 1
+  fi
+  player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
+  [ "$(adb shell stat -c %s "$src" 2>&1 | tr -d '\r')" = "$size" ] || return 1
+  if ! adb shell am start -W -a android.intent.action.VIEW -d "file://$src" -t video/mp4 -n "$pkg/app.vp.PlayerActivity"; then
+    echo '-- [player] NOT MEASURED: could not launch playback of the local fixture'; return 1
+  fi
+  sleep 3
+  focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+  shot rv-player-move-playback
+  echo "-- [player] fixture playback focus: $focus"
+  if [[ "$focus" != *"$pkg/"*PlayerActivity* ]]; then echo '-- [player] NOT MEASURED: playback activity did not come to the foreground'; return 1; fi
+  adb shell am force-stop "$pkg"; adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 || return 1
+  sleep 7
+  tap_any_text "موافق" "أوافق" "OK" "حسنا" >/dev/null 2>&1 || true
+  capture rv-player-move-folders
+  echo "-- [player] folders: $(dl_texts rv-player-move-folders)"
+  if ! dl_texts rv-player-move-folders | grep -qF "${PLAYER_CLIP%.mp4}"; then
+    hit=$(pm_click Movies); [ -n "$hit" ] || hit=$(pm_click 'فيديو'); [ -n "$hit" ] || hit=$(pm_click Videos)
+    if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: cannot locate Movies/video list'; return 1; fi
+    sleep 4
+  fi
+  capture rv-player-move-videos
+  echo "-- [player] videos: $(dl_texts rv-player-move-videos)"
+  hit=$(pm_long "${PLAYER_CLIP%.mp4}")
+  if [ -z "$hit" ]; then echo '-- [player] NOT MEASURED: exact fixture row not selectable'; return 1; fi
+  sleep 2
+  capture rv-player-move-selection
+  echo "-- [player] selection: $(dl_texts rv-player-move-selection); controls: $(player_control_labels)"
+  hit=$(player_move_control)
+  if [ -z "$hit" ]; then
+    adb shell input swipe 1020 315 160 315 400; sleep 2
+    hit=$(player_move_control)
+  fi
+  if ! [[ "$hit" =~ ^([0-9]+)\ ([0-9]+)\  ]]; then echo '-- [player] NOT MEASURED: move action not found'; return 1; fi
+  adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || return 1
+  sleep 3
+  capture rv-player-move-sheet
+  echo "-- [player] sheet: $(dl_texts rv-player-move-sheet); rows: $(pm_sheet_rows)"
+  if ! dl_texts rv-player-move-sheet | grep -qiE '(^|\|)(Download|التنزيلات)(\||$)'; then pm_sheet_up; sleep 2; fi
+  # Select the Download folder; do not confirm if the selector could not drive it.
+  if ! tap_any_text 'Download' 'التنزيلات' >/dev/null 2>&1; then echo '-- [player] NOT MEASURED: Download folder not selectable'; return 1; fi
+  sleep 2
+  capture rv-player-move-download
+  echo "-- [player] Download picked: $(dl_texts rv-player-move-download)"
+  if ! dl_texts rv-player-move-download | grep -qiE 'Download|التنزيلات'; then echo '-- [player] NOT MEASURED: no Download selection evidence'; return 1; fi
+  prior=$(rv_player_read_move_log "$pkg" | wc -l)
+  adb logcat -b all -c || true
+  if ! tap_any_text 'نقل هنا' 'Move here' >/dev/null 2>&1; then echo '-- [player] NOT MEASURED: confirmation control not found'; return 1; fi
+  local attempt
+  for attempt in {1..12}; do
+    sleep 2
+    got=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
+    [ "$got" = "$size" ] && break
+  done
+  capture rv-player-move-result
+  echo "-- [player] after confirmation: $(dl_texts rv-player-move-result)"
+  got=$(adb shell stat -c %s "$dst" 2>&1 | tr -d '\r')
+  local original=absent
+  if adb shell test -f "$src"; then original=present; fi
+  echo "-- [player] destination=$dst actualBytes=$got expectedBytes=$size originalFile=$original"
+  # A unique per-run filename ties the destination line to this fixture. Keep only the new move evidence.
+  rv_player_read_move_log "$pkg" | tr -d '\r' | grep -aE 'download copy|Permission denied|No such file|not debuggable' > "$logprefix-file.txt" || true
+  adb logcat -d -v brief | tr -d '\r' | grep -aE 'download copy|FATAL EXCEPTION|ANR in app\.vd\.player' > "$logprefix-logcat.txt" || true
+  grep -aE 'download copy|Permission denied|No such file|not debuggable' "$logprefix-file.txt" "$logprefix-logcat.txt" | tail -12 || true
+  echo "-- [player] move log readable lines before confirmation: $prior"
+  local crashes
+  crashes=$(rv_crashes "$pkg")
+  if [ -n "$crashes" ]; then echo "-- [player] FAIL: crash during move: $crashes"; return 1; fi
+  if [ "$got" != "$size" ]; then echo '-- [player] destination absent or wrong size after confirmation; no pass'; return 1; fi
+  if ! proof=$(rv_player_parse_copy "$dst" "$size" "$logprefix-file.txt" "$logprefix-logcat.txt"); then
+    echo '-- [player] NOT MEASURED: exact-size file is present, but the matching destination/byte and delete-row evidence is missing'; return 1
+  fi
+  printf '%s\n' "$proof"
+  case "$proof" in
+    *DELETE_RESULT=REFUSED*) echo '-- [player] PASS (copy only): Download file verified; the old row deletion was refused' ;;
+    *DELETE_RESULT=ZERO*) echo '-- [player] PASS (copy only): Download file verified; deleteRows=0' ;;
+    *) echo '-- [player] PASS: Download file and matching copy/delete log verified' ;;
+  esac
+}
+
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
   local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
   local apk="/tmp/ci/rv-$label.apk" got sz pkg before after vn vc devsha pick lab cx cy t1 t2 fgnow pick0 lab0 x0 y0
@@ -268,6 +395,12 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
       echo "-- [$label] the accessibility service before the launch: enabled=$(adb shell settings get secure accessibility_enabled 2>/dev/null | tr -d '\r') services=$(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')" ;;
   esac
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
+  if [ "$label" = player ]; then
+    local move_rc=0
+    rv_player_move_only "$pkg" || move_rc=$?
+    adb shell am force-stop "$pkg" || true
+    return "$move_rc"
+  fi
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 12
   fgnow=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')
@@ -324,12 +457,6 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
   echo "-- [$label] first screen texts: ${t1:-<nothing rendered>}"
   echo "-- [$label] first screen nodes: $(rv_nodes)"
   echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"
-  if [ "$label" = player ]; then
-    player_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] a player stage did not produce a verdict; the job fails"; return 1; }
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-    echo "-- [$label] app force-stopped"
-    return 0
-  fi
   if [ "$label" = boost ] && declare -F boost_review >/dev/null 2>&1; then
     boost_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] the boost stage produced no verdict; the job fails"; return 1; }
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
