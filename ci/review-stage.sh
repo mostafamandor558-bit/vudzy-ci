@@ -295,7 +295,7 @@ rv_player_tap_xy() {
 
 rv_player_move_only() {
   local pkg=$1 clip size src dst out focus hit got proof prior logprefix="$OUT/logcat-br-player-vc214-move"
-  local PLAYER_CLIP="vudzy-ci-move-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}.mp4"
+  local PLAYER_CLIP="vudzy-ci-move-50397481913-1.mp4"
   [[ "$PLAYER_CLIP" =~ ^[a-zA-Z0-9.-]+$ ]] || return 1
   [ "$pkg" = "$PLAYER_PKG" ] || return 1
   clip=$(player_fixture)
@@ -307,6 +307,12 @@ rv_player_move_only() {
   if adb shell test -e "$src" || adb shell test -e "$dst"; then
     echo '-- [player] NOT MEASURED: fixture name already exists; refusing to remove or overwrite it'; return 1
   fi
+  # Reproduce run #29 with the same fixture name in a fresh emulator.
+  if ! adb shell mkdir -p /sdcard/Download || ! adb shell test -d /sdcard/Download; then
+    echo '-- [player] NOT MEASURED: Download could not be verified as a directory on disk'; return 1
+  fi
+  echo "-- [player] Download exists on disk before picker: $(adb shell ls -ld /sdcard/Download | tr -d '\r')"
+  echo "-- [player] Download filenames before picker: $(adb shell ls -A /sdcard/Download | tr -d '\r' | tr '\n' '|')"
   player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
   [ "$(adb shell stat -c %s "$src" 2>&1 | tr -d '\r')" = "$size" ] || return 1
   # First-use Android coachmark happened on this fresh emulator. Set the
@@ -377,32 +383,29 @@ rv_player_move_only() {
   capture rv-player-move-sheet
   echo "-- [player] sheet: $(dl_texts rv-player-move-sheet)"
   if ! dl_texts rv-player-move-sheet | grep -qiE 'نقل هنا|Move here'; then echo '-- [player] NOT MEASURED: folder dialog did not open'; return 1; fi
-  hit=$(rv_player_exact_control rv-player-move-sheet button '+ مجلد جديد…' '+ New folder…')
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact New folder control not found'; return 1; fi
+  hit=$(rv_player_exact_control rv-player-move-sheet button Download 'التنزيلات' 'التحميلات')
+  if [ -z "$hit" ]; then
+    echo "-- [player] parent breadcrumb tap at: $(pm_sheet_up)"
+    sleep 2
+    capture rv-player-move-parent
+    echo "-- [player] picker after parent breadcrumb: $(dl_texts rv-player-move-parent)"
+    hit=$(rv_player_exact_control rv-player-move-parent button Download 'التنزيلات' 'التحميلات')
+    if [ -z "$hit" ]; then
+      echo "-- [player] Download still exists on disk: $(adb shell ls -ld /sdcard/Download | tr -d '\r')"
+      echo '-- [player] NOT MEASURED: no selectable Download entry at the observed picker levels despite the directory existing on disk'; shot_b64_full rv-player-move-parent || true; return 1
+    fi
+  fi
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: could not tap Download entry'; return 1; fi
   sleep 2
-  capture rv-player-move-new-folder
-  echo "-- [player] new folder dialog: $(dl_texts rv-player-move-new-folder)"
-  hit=$(rv_player_exact_control rv-player-move-new-folder field)
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: no unique folder name field'; shot_b64_full rv-player-move-new-folder || true; return 1; fi
-  adb shell input text Download || return 1
-  sleep 1
   capture rv-player-move-download
-  echo "-- [player] new folder field after typing: $(dl_texts rv-player-move-download)"
-  if ! dl_texts rv-player-move-download | grep -qiE '(^|\|)Download(\||$)'; then echo '-- [player] NOT MEASURED: the folder-name field did not show Download'; return 1; fi
+  echo "-- [player] picker after selecting Download: $(dl_texts rv-player-move-download)"
+  if ! dl_texts rv-player-move-download | grep -qiE '›[^|]*(Download|التنزيلات|التحميلات)'; then
+    echo '-- [player] NOT MEASURED: picker did not confirm Download in breadcrumb'; shot_b64_full rv-player-move-download || true; return 1
+  fi
   prior=$(rv_player_read_move_log "$pkg" | wc -l)
   adb logcat -b all -c || true
-  # vc214's new-folder prompt uses the shorter label «نقل». If it returns
-  # to the main picker instead of committing, confirm «نقل هنا» there.
-  hit=$(rv_player_exact_control rv-player-move-download button 'نقل' 'Move')
-  if [ -z "$hit" ]; then hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here'); fi
-  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact new-folder move confirmation not found'; return 1; fi
-  sleep 3
-  capture rv-player-move-after-new-confirm
-  echo "-- [player] after new-folder confirmation: $(dl_texts rv-player-move-after-new-confirm)"
-  if ! adb shell test -f "$dst" && dl_texts rv-player-move-after-new-confirm | grep -qiE 'Download|التنزيلات'; then
-    hit=$(rv_player_exact_control rv-player-move-after-new-confirm button 'نقل هنا' 'Move here')
-    if [ -n "$hit" ]; then rv_player_tap_xy "$hit" || return 1; fi
-  fi
+  hit=$(rv_player_exact_control rv-player-move-download button 'نقل هنا' 'Move here')
+  if ! rv_player_tap_xy "$hit"; then echo '-- [player] NOT MEASURED: exact confirmation control not found'; return 1; fi
   local attempt
   for attempt in {1..12}; do
     sleep 2
