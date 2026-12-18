@@ -1170,25 +1170,31 @@ dismiss_any_dialog() { # a tap that opens one of the player's own dialogs must n
   return 1
 }
 
-player_known_controls() { # $1 = tag: the buttons this player draws, read off its own screenshot
-  local tag=$1 xy i=0
-  local pts=("272 97 subtitle_round" "205 97 headphones" "152 97 camera" "43 97 stats" "97 97 speed_1x" "175 68 hw_badge" "272 62 top_right" "205 62 top_lens" "40 62 back")
-  say "player[$tag]: the controls the screenshot shows, tapped one by one"
-  for xy in "${pts[@]}"; do
+player_known_controls() { # $1 = tag: the buttons this player draws, placed as fractions of the screen
+  local tag=$1 i=0 spec x y name
+  # read off the player's own screenshot on 1080x2400: the row sits at 9.6% of the height,
+  # and these are the centres of equalizer, 1X, camera, headphones, rotate, music and overflow.
+  local specs=("0.894 0.096 overflow_menu" "0.782 0.096 music_note" "0.657 0.096 rotate" "0.528 0.096 headphones" "0.389 0.096 camera" "0.245 0.096 speed_1x" "0.111 0.096 equalizer")
+  say "player[$tag]: the controls the screenshot shows, tapped one by one (screen ${W}x${H})"
+  for spec in "${specs[@]}"; do
     i=$((i + 1))
-    set -- $xy
+    set -- $spec
+    x=$(python3 -c "print(int($W * $1))")
+    y=$(python3 -c "print(int($H * $2))")
+    name=$3
     dismiss_any_dialog >/dev/null 2>&1 || true
     adb shell input tap $((W / 2)) $((H * 45 / 100)) >/dev/null 2>&1 || true
     sleep 0.5
-    adb shell input tap "$1" "$2" >/dev/null 2>&1 || true
+    adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
     sleep 1.2
     if has_text "الصوت والترجمة" || has_text "ترجمة آلية من الصوت" || has_text "نسخ أول" || has_text "الترجمة"; then
-      echo "-- [known] tap $i at $1,$2 ($3) opened the options sheet"
+      echo "-- [known] tap $i at $x,$y ($name) opened the options sheet"
       shot "known-$tag-$i" >/dev/null 2>&1 || true
       return 0
     fi
-    echo "-- [known] tap $i at $1,$2 ($3): no sheet (labels now: $(player_control_labels | head -c 140))"
+    echo "-- [known] tap $i at $x,$y ($name): no sheet (labels now: $(player_control_labels | head -c 220))"
     shot "known-$tag-$i" >/dev/null 2>&1 || true
+    player_surface_state "$tag-known-$i" >/dev/null 2>&1 || true
   done
   echo "-- [known] none of the $i known controls opened the sheet"
   return 1
