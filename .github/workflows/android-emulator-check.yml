@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      PROFILE: api33-pixel6
+      PROFILE: api33-pixel2-1080x1920
     steps:
       - uses: actions/checkout@v4
 
@@ -47,29 +47,6 @@ jobs:
           done
           echo "after:"; df -h /
 
-      - name: Cache the AVD
-        uses: actions/cache@v4
-        id: avd-cache
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-api33-pixel6
-
-      - name: Create the AVD snapshot for caching
-        if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 33
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
-          disable-animations: false
-          emulator-boot-timeout: 900
-          script: echo "AVD snapshot created"
-
       - name: Run the emulator probe
         uses: reactivecircus/android-emulator-runner@v2
         env:
@@ -78,7 +55,7 @@ jobs:
           api-level: 33
           target: google_apis
           arch: x86_64
-          profile: pixel_6
+          profile: pixel_2
           force-avd-creation: false
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
           disable-animations: true
