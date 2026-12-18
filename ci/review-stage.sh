@@ -293,6 +293,30 @@ rv_player_tap_xy() {
   adb shell input tap "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 }
 
+rv_player219_media_access() {
+  local pkg=$1 perm op msg rc want_legacy=0 grants
+  for perm in READ_MEDIA_VIDEO READ_MEDIA_IMAGES; do
+    rc=0
+    msg=$(adb shell pm grant "$pkg" "android.permission.$perm" 2>&1) || rc=$?
+    echo "-- [player] media grant $perm rc=$rc ${msg:-<no output>}"
+    if [ "$rc" != 0 ] || [[ "$msg" == *Exception* || "$msg" == *denied* ]]; then want_legacy=1; fi
+  done
+  grants=$(adb shell dumpsys package "$pkg" | tr -d '\r' | grep -E 'android.permission.READ_(MEDIA_VIDEO|MEDIA_IMAGES|EXTERNAL_STORAGE): granted=' || true)
+  if [[ "$grants" != *'android.permission.READ_MEDIA_VIDEO: granted=true'* || "$grants" != *'android.permission.READ_MEDIA_IMAGES: granted=true'* ]]; then want_legacy=1; fi
+  if [ "$want_legacy" = 1 ]; then
+    rc=0
+    msg=$(adb shell pm grant "$pkg" android.permission.READ_EXTERNAL_STORAGE 2>&1) || rc=$?
+    echo "-- [player] legacy media grant READ_EXTERNAL_STORAGE rc=$rc ${msg:-<no output>}"
+  fi
+  for op in MANAGE_EXTERNAL_STORAGE READ_MEDIA_VIDEO; do
+    rc=0
+    msg=$(adb shell appops set "$pkg" "$op" allow 2>&1) || rc=$?
+    echo "-- [player] appops set $op allow rc=$rc ${msg:-<no output>}"
+    echo "-- [player] appops current $op: $(adb shell appops get "$pkg" "$op" 2>&1 | tr -d '\r' | tr '\n' ' ')"
+  done
+  echo "-- [player] actual runtime grants: $(adb shell dumpsys package "$pkg" | tr -d '\r' | grep -E 'android.permission.READ_(MEDIA_VIDEO|MEDIA_IMAGES|EXTERNAL_STORAGE): granted=' | tr '\n' ' ')"
+}
+
 rv_player_open_move() {
   local pkg=$1 clip=$2 PLAYER_CLIP=$3 tag=$4 mode=${5:-fresh} src dst size focus hit
   size=$(stat -c %s "$clip")
@@ -305,6 +329,19 @@ rv_player_open_move() {
     player_clip_to_mediastore "$clip" || { echo '-- [player] NOT MEASURED: no fixture MediaStore row'; return 1; }
   fi
   [ "$(adb shell stat -c %s "$src" 2>&1 | tr -d '\r')" = "$size" ] || return 1
+  # The scanner can expose a placeholder row (_size=NULL) before indexing it.
+  # Do not start the UI test until this exact Movies fixture actually has its size.
+  local row='' pass
+  for pass in {1..10}; do
+    row=$(adb shell content query --uri content://media/external/video/media --projection _id:_data:_display_name:_size:is_pending | tr -d '\r' | grep -aF "$src," | head -1)
+    if [[ "$row" == *"_display_name=$PLAYER_CLIP,"* && "$row" == *"_size=$size,"* && "$row" == *is_pending=0* ]]; then break; fi
+    if [ "$pass" = 4 ]; then adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$src" || true; fi
+    sleep 3
+  done
+  echo "-- [player] finalized source fixture row: ${row:-<none>}"
+  if [[ "$row" != *"_display_name=$PLAYER_CLIP,"* || "$row" != *"_size=$size,"* || "$row" != *is_pending=0* ]]; then
+    echo '-- [player] NOT MEASURED (fixture): source MediaStore row never reached expected size and is_pending=0'; return 1
+  fi
   # First-use Android coachmark happened on this fresh emulator. Set the
   # emulator-only confirmation before launching, and retry once if it persists.
   adb shell settings put secure immersive_mode_confirmations confirmed || true
@@ -328,13 +365,32 @@ rv_player_open_move() {
   capture "$tag-folders"
   echo "-- [player] folders: $(dl_texts "$tag-folders")"
   if dl_texts "$tag-folders" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
-    if tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
+    shot_b64_full "$tag-folders" || true
+    echo '-- [player] library still asks for media access; trying the in-app permission button'
+    local access_xy
+    access_xy=$(rv_player_exact_control "$tag-folders" button 'مفيش فيديوهات… امنح صلاحية الوصول للوسائط' 'امنح صلاحية الوصول للوسائط')
+    if rv_player_tap_xy "$access_xy" || tap_any_text 'امنح صلاحية الوصول للوسائط' >/dev/null 2>&1; then
       sleep 2
       capture "$tag-permission"
-      echo "-- [player] media permission UI: $(dl_texts "$tag-permission")"
-      tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true
+      echo "-- [player] permission UI after the in-app button: $(dl_texts "$tag-permission")"
+      local os_focus
+      os_focus=$(adb shell dumpsys window | grep -m1 mCurrentFocus)
+      case "$os_focus" in
+        *permissioncontroller*|*packageinstaller*)
+          tap_any_text 'Allow all photos and videos' 'Allow all' 'السماح بكل الصور والفيديوهات' 'السماح بالكل' 'Allow' 'السماح' >/dev/null 2>&1 || true ;;
+      esac
       sleep 3
-      capture "$tag-folders"
+      capture "$tag-folders-after-access"
+      echo "-- [player] library after permission attempt: $(dl_texts "$tag-folders-after-access")"
+      if dl_texts "$tag-folders-after-access" | grep -qF 'امنح صلاحية الوصول للوسائط'; then
+        echo '-- [player] NOT MEASURED: the library still requests access after the verified pre-grant and UI attempt'
+        shot_b64_full "$tag-folders-after-access" || true
+        return 1
+      fi
+      cp "$OUT/ui/$tag-folders-after-access.xml" "$OUT/ui/$tag-folders.xml" || true
+    else
+      echo '-- [player] NOT MEASURED: media access message shown, but no tap target for the in-app permission button'
+      return 1
     fi
   fi
   if ! dl_texts "$tag-folders" | grep -qF "${PLAYER_CLIP%.mp4}"; then
@@ -419,7 +475,7 @@ rv_player_219() {
   fixture1="vudzy-ci-download-$run.mp4"
   fixture2="vudzy-ci-new-folder-$run.mp4"
   newdir="VudzyTest-$run"
-  player_media_access
+  rv_player219_media_access "$pkg"
 
   # Scenario 1: existing standard categories, no mkdir or seed file in Download.
   rv_player_open_move "$pkg" "$clip" "$fixture1" rv-player-219-standard || return 1
