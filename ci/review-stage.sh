@@ -347,11 +347,86 @@ print(' | '.join(out) if out else '<nothing matched>')
 PYX
 }
 
+task_dismiss() { # taps the app's own first-run or re-prompt dialog, inside app.vt only
+  local f
+  f=$(task_focus)
+  case "$f" in
+    *app.vt/*) ;;
+    *) return 0;;
+  esac
+  dump_fresh task-dialog >/dev/null 2>&1 || return 0
+  if grep -qE 'مش دلوقتي|لاحقا|لاحقًا|تخطي|تخطّي|Not now|Later|Skip' "$OUT/ui/task-dialog.xml" 2>/dev/null; then
+    echo "the app is showing its own dialog: $(task_texts task-dialog '.')"
+    task_tap task-dismiss 'مش دلوقتي|لاحقا|لاحقًا|تخطي|تخطّي|Not now|Later|Skip' || true
+    echo 'dismissed it'
+    sleep 2
+  elif grep -qE 'فعّله|تفعيل|Enable' "$OUT/ui/task-dialog.xml" 2>/dev/null; then
+    echo "the app is asking to enable its service although dumpsys shows it bound; the enable button is NOT tapped because it leads into Settings"
+  fi
+}
+
+task_search_field() { # taps the app's own search box and types the given text
+  local text=$1 xy
+  task_dump task-search >/dev/null 2>&1 || return 1
+  xy=$(python3 - "$OUT/ui/task-search.xml" <<'PYE'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+for n in root.iter('node'):
+    cls = n.get('class') or ''; rid = (n.get('resource-id') or '').lower()
+    t = (n.get('text') or '')
+    if 'EditText' in cls or 'search' in rid or 'بحث' in t:
+        b = n.get('bounds') or ''
+        try:
+            x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+        except Exception:
+            continue
+        print('%d|%d' % ((x1 + x2) // 2, (y1 + y2) // 2))
+        break
+PYE
+)
+  [ -z "$xy" ] && return 1
+  adb shell input tap "${xy%|*}" "${xy#*|}" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell input text "$text" >/dev/null 2>&1 || true
+  sleep 3
+  echo "-- typed '$text' into the search field at ($xy)"
+  return 0
+}
+
+task_find_and_tap() { # $1 tag, $2 row regex, $3 exclusion, $4 scrolls, $5 search text
+  local tag=$1 re=$2 excl=$3 scrolls=${4:-3} text=${5:-} i
+  T_SURFACE=''
+  if task_tap "$tag-landing" "$re" "$excl"; then T_SURFACE='the recent-apps landing screen'; return 0; fi
+  if task_tap "$tag-allapps" 'كل التطبيقات|جميع التطبيقات|All apps'; then
+    echo '-- opened the full app list'
+    sleep 2
+    if task_tap "$tag-list0" "$re" "$excl"; then T_SURFACE='the full app list'; return 0; fi
+    for i in 1 2 3 4 5 6; do
+      [ "$i" -gt "$scrolls" ] && break
+      echo "-- scrolling the full list (try $i)"
+      adb shell input swipe 540 1500 540 700 300 >/dev/null 2>&1 || true
+      sleep 2
+      if task_tap "$tag-list$i" "$re" "$excl"; then T_SURFACE="the full app list after $i scroll(s)"; return 0; fi
+    done
+  else
+    echo '-- no «كل التطبيقات» control was on screen'
+  fi
+  if [ -n "$text" ] && task_search_field "$text"; then
+    echo "RAM CARD WHILE SEARCHING: $(task_texts task-search 'تطبيق|RAM|رام|ذاكرة')"
+    if task_tap "$tag-search" "$re" "$excl"; then T_SURFACE="the search field (typed '$text')"; return 0; fi
+  fi
+  return 1
+}
+
 task_bring() { # bring the Task app to the front and report the focus
   wake
   adb shell am start -n app.vt/.MainActivity >/dev/null 2>&1 || true
   sleep 4
   echo "focus: $(task_focus)"
+  task_dismiss
 }
 
 task_open_target() { # $1 victim pkg: launch it
@@ -421,6 +496,10 @@ PYL
   capture task-cold-launch; shot_b64_full task-cold-launch || true
   task_dump task-cold-launch
   echo "RAM CARD: $(task_texts task-cold-launch 'تطبيق|RAM|رام|ذاكرة')"
+  task_dismiss
+  dump_fresh task-landing >/dev/null 2>&1 || true
+  echo "LANDING TEXTS: $(task_texts task-landing '.')"
+  echo "RAM CARD AFTER DISMISS: $(task_texts task-landing 'تطبيق|RAM|رام|ذاكرة')"
 
   # ----- STEP 2: one real stop, with pid evidence -----
   echo; echo '----- STEP 2: stop the target -----'
@@ -430,8 +509,8 @@ PYL
   echo "FOCUS BEFORE: $(task_focus)"
   shot task-target-running; shot_b64_full task-target-running || true
   task_bring
-  if task_tap task-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task"; then
-    echo 'target row tapped'
+  if task_find_and_tap task-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
+    echo "target row tapped on $T_SURFACE"
     capture task-target-row; shot_b64_full task-target-row || true
     if task_tap task-stop "إيقاف|Stop" "إلغاء|Cancel"; then
       echo 'stop action tapped'
@@ -455,9 +534,9 @@ PYL
       capture task-after-stop; shot_b64_full task-after-stop || true
       echo "AFTER STOP: $(task_victim_state "$T_VICTIM")"
       if [ -n "$pid_before" ] && [ -z "$pid_after" ]; then
-        echo "VERDICT step2: PASS — the target process is gone (pid $pid_before before, none after)"
+        echo "VERDICT step2: PASS — the target process is gone (pid $pid_before before, none after); row found on $T_SURFACE"
       else
-        echo "VERDICT step2: FINDING — the target process is still there (before=${pid_before:-<none>} after=${pid_after:-<none>})"
+        echo "VERDICT step2: FINDING — the target process is still there (before=${pid_before:-<none>} after=${pid_after:-<none>}); row found on $T_SURFACE"
       fi
     else
       echo 'NOT MEASURED: no stop action was reachable after the row tap'
@@ -472,7 +551,8 @@ PYL
   pid_before=$(adb shell pidof "$T_VICTIM" | tr -d '\r')
   echo "PID BEFORE CANCEL: ${pid_before:-<none>}"
   task_bring
-  if task_tap task3-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task"; then
+  if task_find_and_tap task3-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
+    echo "target row tapped on $T_SURFACE (cancel run)"
     if task_tap task3-stop "إيقاف|Stop" "إلغاء|Cancel"; then
       sleep 2
       capture task3-confirm; shot_b64_full task3-confirm || true
@@ -508,7 +588,8 @@ PYL
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 2
   task_bring
-  if task_tap task4-main "com\.android\.settings|الإعدادات|Settings" "app\.vt|Vudzy ?Task"; then
+  if task_find_and_tap task4-main "com\.android\.settings|الإعدادات|Settings" "app\.vt|Vudzy ?Task" 6 "الإعدادات"; then
+    echo "protected row tapped on $T_SURFACE"
     capture task4-protected-row; shot_b64_full task4-protected-row || true
     if task_tap task4-stop "إيقاف|Stop" "إلغاء|Cancel"; then
       sleep 2
