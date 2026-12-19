@@ -1,2 +1,2 @@
-task|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/task-vc18/VudzyTask-1.1.16-vc18.apk|298ef841bdb0fbc6161e1745d441c7256ad928ed91caf4eb772f3c3dc1a221c5|125488|18
+task|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/task-vc20/VudzyTask-1.1.18-vc20.apk|0ef84b840608993b8b11d9e7306b2505e63ca6eadbb8810faa5f0b864d7f4621|125488|20
 victim|https://f-droid.org/repo/org.billthefarmer.editor_198.apk|343d17e11d0914e1a7708df2781580a0413e52501c0a41d91f7ef725d9615fe9|269122|198

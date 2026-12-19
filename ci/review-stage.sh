@@ -396,6 +396,8 @@ PYE
   return 0
 }
 
+T_B64=${T_B64:-0}
+
 task_find_and_tap() { # $1 tag, $2 row regex, $3 exclusion, $4 scrolls, $5 search text
   local tag=$1 re=$2 excl=$3 scrolls=${4:-3} text=${5:-} i
   T_SURFACE=''
@@ -403,6 +405,8 @@ task_find_and_tap() { # $1 tag, $2 row regex, $3 exclusion, $4 scrolls, $5 searc
   if task_tap "$tag-allapps" 'كل التطبيقات|جميع التطبيقات|All apps'; then
     echo '-- opened the full app list'
     sleep 2
+    shot "$tag-fulllist"
+    [ "${T_B64:-0}" = 1 ] && shot_b64_full "$tag-fulllist"
     if task_tap "$tag-list0" "$re" "$excl"; then T_SURFACE='the full app list'; return 0; fi
     for i in 1 2 3 4 5 6; do
       [ "$i" -gt "$scrolls" ] && break
@@ -416,6 +420,8 @@ task_find_and_tap() { # $1 tag, $2 row regex, $3 exclusion, $4 scrolls, $5 searc
   fi
   if [ -n "$text" ] && task_search_field "$text"; then
     echo "RAM CARD WHILE SEARCHING: $(task_texts task-search 'تطبيق|RAM|رام|ذاكرة')"
+    shot "$tag-results"
+    [ "${T_B64:-0}" = 1 ] && shot_b64_full "$tag-results"
     if task_tap "$tag-search" "$re" "$excl"; then T_SURFACE="the search field (typed '$text')"; return 0; fi
   fi
   return 1
@@ -497,6 +503,8 @@ PYL
   task_dump task-cold-launch
   echo "RAM CARD: $(task_texts task-cold-launch 'تطبيق|RAM|رام|ذاكرة')"
   task_dismiss
+  capture task-landing
+  shot_b64_full task-landing || true
   dump_fresh task-landing >/dev/null 2>&1 || true
   echo "LANDING TEXTS: $(task_texts task-landing '.')"
   echo "RAM CARD AFTER DISMISS: $(task_texts task-landing 'تطبيق|RAM|رام|ذاكرة')"
@@ -509,6 +517,7 @@ PYL
   echo "FOCUS BEFORE: $(task_focus)"
   shot task-target-running; shot_b64_full task-target-running || true
   task_bring
+  T_B64=1
   if task_find_and_tap task-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
     echo "target row tapped on $T_SURFACE"
     capture task-target-row; shot_b64_full task-target-row || true
@@ -551,6 +560,7 @@ PYL
   pid_before=$(adb shell pidof "$T_VICTIM" | tr -d '\r')
   echo "PID BEFORE CANCEL: ${pid_before:-<none>}"
   task_bring
+  T_B64=0
   if task_find_and_tap task3-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
     echo "target row tapped on $T_SURFACE (cancel run)"
     if task_tap task3-stop "إيقاف|Stop" "إلغاء|Cancel"; then
