@@ -377,7 +377,7 @@ except Exception:
 for n in root.iter('node'):
     cls = n.get('class') or ''; rid = (n.get('resource-id') or '').lower()
     t = (n.get('text') or '')
-    if 'EditText' in cls or 'search' in rid or 'بحث' in t:
+    if 'EditText' in cls or 'search' in rid or 'بحث' in t or 'دوّر' in t or 'دور على' in t:
         b = n.get('bounds') or ''
         try:
             x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
@@ -397,6 +397,61 @@ PYE
 }
 
 T_B64=${T_B64:-0}
+T_SURFACE_SEARCH='the search field'
+
+task_tap_exact() { # $1 tag, $2 exact label, $3 exclusion regex: taps the app's own action button
+  local tag=$1 want=$2 excl=${3:-} xy f
+  f=$(task_focus)
+  case "$f" in
+    *app.vt/*) ;;
+    *) echo "-- [$tag] the foreground app is not app.vt ($f); nothing is tapped here"; return 1;;
+  esac
+  dump_fresh "$tag" >/dev/null 2>&1 || return 1
+  xy=$(python3 - "$OUT/ui/$tag.xml" "$want" "$excl" <<'PYX'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+want = sys.argv[2].strip()
+exc = re.compile(sys.argv[3], re.I) if len(sys.argv) > 3 and sys.argv[3] else None
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    if t != want:
+        continue
+    hay = ' '.join([t, (n.get('content-desc') or ''), (n.get('resource-id') or '')])
+    if exc and exc.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d|%d|%s' % ((x1 + x2) // 2, (y1 + y2) // 2, t))
+    break
+PYX
+)
+  if [ -z "$xy" ]; then echo "-- [$tag] no node whose text is exactly «$want»"; return 1; fi
+  echo "-- [$tag] tap ($(printf '%s' "$xy" | cut -d'|' -f1),$(printf '%s' "$xy" | cut -d'|' -f2)) «$want»"
+  adb shell input tap "$(printf '%s' "$xy" | cut -d'|' -f1)" "$(printf '%s' "$xy" | cut -d'|' -f2)" >/dev/null 2>&1 || true
+  sleep 3
+  return 0
+}
+
+task_stop_target() { # $1 tag, $2 text to search for: filters the list, then taps the app's own «إيقاف»
+  local tag=$1 text=$2
+  task_dismiss
+  if ! task_search_field "$text"; then echo "-- [$tag] no search box was on screen"; return 1; fi
+  sleep 2
+  task_dump "$tag-list"
+  echo "COUNT LINE: $(task_texts "$tag-list" 'من .* تطبيق|تطبيق')"
+  if task_tap_exact "$tag-stop" 'إيقاف' 'أوقف الكل|إيقاف الكل'; then
+    echo "tapped the app's own «إيقاف» on $T_SURFACE_SEARCH"
+    return 0
+  fi
+  echo "-- [$tag] the filtered list shows no «إيقاف» button"
+  return 1
+}
 
 task_find_and_tap() { # $1 tag, $2 row regex, $3 exclusion, $4 scrolls, $5 search text
   local tag=$1 re=$2 excl=$3 scrolls=${4:-3} text=${5:-} i
@@ -455,6 +510,7 @@ task_victim_state() { # $1 pkg -> one line of pid, focus and the stopped flag
 task_check() {
   local dir=${OUT:-/tmp/ci} pkg=app.vt apk="$dir/task-vc18.apk" victim_apk="$dir/victim.apk"
   local before after i pid_before pid_after tlabel
+  T_SURFACE='the search field'
   echo; echo '===== task: app.vt (Vudzy Task vc18) ====='
   review_apk_from_manifest task || return 1
   review_fetch "$R_URL" "$apk" || return 1
@@ -518,11 +574,10 @@ PYL
   shot task-target-running; shot_b64_full task-target-running || true
   task_bring
   T_B64=1
-  if task_find_and_tap task-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
-    echo "target row tapped on $T_SURFACE"
+  if task_stop_target task-main "Editor"; then
+    echo "stop control reached through $T_SURFACE_SEARCH"
     capture task-target-row; shot_b64_full task-target-row || true
-    if task_tap task-stop "إيقاف|Stop" "إلغاء|Cancel"; then
-      echo 'stop action tapped'
+    if true; then
       sleep 2
       echo "focus at the confirmation: $(task_focus)"
       capture task-confirm; shot_b64_full task-confirm || true
@@ -561,9 +616,9 @@ PYL
   echo "PID BEFORE CANCEL: ${pid_before:-<none>}"
   task_bring
   T_B64=0
-  if task_find_and_tap task3-main "$T_VICTIM|Editor|محرر" "app\.vt|Vudzy ?Task" 3 "Editor"; then
-    echo "target row tapped on $T_SURFACE (cancel run)"
-    if task_tap task3-stop "إيقاف|Stop" "إلغاء|Cancel"; then
+  if task_stop_target task3-main "Editor"; then
+    echo "stop control reached through $T_SURFACE_SEARCH (cancel run)"
+    if true; then
       sleep 2
       capture task3-confirm; shot_b64_full task3-confirm || true
       task_dump task3-confirm
@@ -598,10 +653,10 @@ PYL
   adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
   sleep 2
   task_bring
-  if task_find_and_tap task4-main "com\.android\.settings|الإعدادات|Settings" "app\.vt|Vudzy ?Task" 6 "الإعدادات"; then
-    echo "protected row tapped on $T_SURFACE"
+  if task_stop_target task4-main "الإعدادات"; then
+    echo "protected stop control reached through $T_SURFACE_SEARCH"
     capture task4-protected-row; shot_b64_full task4-protected-row || true
-    if task_tap task4-stop "إيقاف|Stop" "إلغاء|Cancel"; then
+    if true; then
       sleep 2
       capture task4-confirm; shot_b64_full task4-confirm || true
       task_dump task4-confirm
