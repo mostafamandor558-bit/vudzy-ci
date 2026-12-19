@@ -1,2 +1,2 @@
-player|https://github.com/mostafamandor558-bit/vudzy-ci/raw/e4769b4d4d3ff9052bbfb3dc35fed35b7c9d1e24/VudzyPlayer-1.26.58-vc219-test.apk|0b0e5da188a2576c16c9d50adbeba0725373322021226ae4f71d3969555c0095|16115779|219
-fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
+task|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/task-vc18/VudzyTask-1.1.16-vc18.apk|298ef841bdb0fbc6161e1745d441c7256ad928ed91caf4eb772f3c3dc1a221c5|125488|18
+victim|https://f-droid.org/repo/org.billthefarmer.editor_198.apk|343d17e11d0914e1a7708df2781580a0413e52501c0a41d91f7ef725d9615fe9|269122|198
