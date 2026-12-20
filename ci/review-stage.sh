@@ -33,7 +33,16 @@ app_check() { # $1 name, $2 url, $3 sha, $4 size, $5 vc
     echo "VERDICT $name: NOT MEASURED — the APK does not match the published size or sha256"; return 1
   fi
   before=$(adb shell pm list packages -3 | tr -d '\r' | sed 's/^package://' | sort)
-  if ! adb install -r "$apk"; then echo "VERDICT $name: NOT MEASURED — the APK would not install"; return 1; fi
+  local inst
+  inst=$(adb install -r "$apk" 2>&1); echo "$inst"
+  if printf '%s' "$inst" | grep -q 'INSTALL_FAILED_NO_MATCHING_ABIS'; then
+    echo "VERDICT $name: SKIPPED — the APK carries no x86_64 native code, so this emulator cannot run it (not an app defect)"
+    return 2
+  fi
+  if ! printf '%s' "$inst" | grep -q 'Success'; then
+    echo "VERDICT $name: NOT MEASURED — the APK would not install"
+    return 1
+  fi
   after=$(adb shell pm list packages -3 | tr -d '\r' | sed 's/^package://' | sort)
   pkg=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | head -1)
   if [ -z "$pkg" ]; then
@@ -91,16 +100,16 @@ run_review() {
   echo "===== launch check: every app line in ci/review-manifest.txt ====="
   echo "DEVICE: sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r') abi=$(adb shell getprop ro.product.cpu.abi | tr -d '\r') model=$(adb shell getprop ro.product.model | tr -d '\r')"
   : > "$dir/pull/summary.txt"
-  while IFS='|' read -r _ name url sha size vc; do
+  while IFS='|' read -r _ name url sha size vc <&3; do
     [ -z "${name:-}" ] && continue
     total=$((total + 1))
-    if app_check "$name" "$url" "$sha" "$size" "$vc"; then
-      echo "SUMMARY $name vc$vc ALIVE" >> "$dir/pull/summary.txt"
-    else
-      echo "SUMMARY $name vc$vc NOT-ALIVE" >> "$dir/pull/summary.txt"
-      bad=$((bad + 1)); rc=1
-    fi
-  done < <(grep '^app|' ci/review-manifest.txt 2>/dev/null)
+    app_check "$name" "$url" "$sha" "$size" "$vc"
+    case $? in
+      0) echo "SUMMARY $name vc$vc ALIVE" >> "$dir/pull/summary.txt";;
+      2) echo "SUMMARY $name vc$vc SKIPPED-NO-X86" >> "$dir/pull/summary.txt";;
+      *) echo "SUMMARY $name vc$vc NOT-ALIVE" >> "$dir/pull/summary.txt"; bad=$((bad + 1)); rc=1;;
+    esac
+  done 3< <(grep '^app|' ci/review-manifest.txt 2>/dev/null)
   echo; echo '===== summary ====='
   cat "$dir/pull/summary.txt" 2>/dev/null
   echo "TOTAL apps=$total not-alive=$bad"
