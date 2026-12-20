@@ -1,4 +1,222 @@
 #!/bin/bash
+# Player review, the screenshot round: the two screens the owner asked to see.
+#
+# A — the video screen: open the seeded public-domain clip from the app's own home screen,
+#     tap the picture so the control bar comes back, and capture it while it is showing.
+# B — the music screen: the music section, one song, then the player screen with its transport
+#     controls, captured the same way.
+#
+# The clip is never stored in this repository and is never a clip of ours: it is a public-domain film
+# ("Duck and Cover", 1951, a US federal government work, English narration, 9:15) named on the
+# "fixture" line of ci/review-manifest.txt. The audio is a public test tone (mpthreetest.mp3 from
+# archive.org) pinned here with its own sha256. Both are checked against sha256 and size before use;
+# a dead link is a fixture failure, never an app failure.
+#
+# No BACK key is ever pressed: the way out of a screen is to reopen the app's main activity.
+# Every capture is written full size into /tmp/ci/shots (uploaded as the job artifact) and also
+# printed into the log in short B64 lines, so a truncated log can never produce a corrupt PNG.
+# The older player checks (subtitles past the first minute, the media move into Download) are kept
+# below as player_review_checks and are not called by this round.
+
+PR_AUDIO_URL=https://archive.org/download/testmp3testfile/mpthreetest.mp3
+PR_AUDIO_SHA=07d11170fe30596ca17307682d2745e09862a8dcdf90c76fa90b70d381eb4973
+PR_AUDIO_SIZE=198658
+PR_AUDIO_NAME=mpthreetest.mp3
+
+pr_focus() { adb shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus | tr -d '\r'; }
+
+pr_nodes() { # $1 = dump label: text|desc|bounds for every labelled node, so a dead tap is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYN'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    out.append('%s%s|%s%s' % (t[:30], ('/' + d[:20]) if d and d != t else '',
+                              'C' if n.get('clickable') == 'true' else '-', n.get('bounds') or ''))
+print(' ; '.join(out)[:1200])
+PYN
+}
+
+pr_tap() { # $1 = dump label, $2 = regex: taps the first node whose text or description matches
+  local label=$1 re=$2 xy
+  dump_fresh "$label" >/dev/null 2>&1 || true
+  xy=$(python3 - "${OUT:-/tmp/ci}/ui/$label.xml" "$re" <<'PYT'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+pat = re.compile(sys.argv[2], re.I)
+for n in root.iter('node'):
+    hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not pat.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d|%d|%s' % ((x1 + x2) // 2, (y1 + y2) // 2, hay[:40]))
+    break
+PYT
+)
+  if [ -z "$xy" ]; then echo "-- [$label] nothing matched /$re/"; return 1; fi
+  echo "-- [$label] tap ($(printf '%s' "$xy" | cut -d'|' -f1),$(printf '%s' "$xy" | cut -d'|' -f2)) «$(printf '%s' "$xy" | cut -d'|' -f3-)»"
+  adb shell input tap "$(printf '%s' "$xy" | cut -d'|' -f1)" "$(printf '%s' "$xy" | cut -d'|' -f2)" >/dev/null 2>&1 || true
+  sleep 2
+}
+
+pr_fixture() { # $1 = video|audio, $2 = device dir: fetch, verify sha256 and size, push, prove the MediaStore row
+  local kind=$1 sub=$2 url sha size name dest clip row i line
+  if [ "$kind" = audio ]; then
+    url=$PR_AUDIO_URL; sha=$PR_AUDIO_SHA; size=$PR_AUDIO_SIZE
+  else
+    line=$(grep -m1 '^fixture|' ci/review-manifest.txt 2>/dev/null)
+    if [ -z "$line" ]; then echo "FIXTURE $kind: no fixture line in the manifest"; return 1; fi
+    url=$(printf '%s' "$line" | cut -d'|' -f2)
+    sha=$(printf '%s' "$line" | cut -d'|' -f3)
+    size=$(printf '%s' "$line" | cut -d'|' -f4)
+  fi
+  name=$(basename "${url%%\?*}")
+  dest="/sdcard/$sub/$name"; clip="/tmp/ci/$name"
+  if [ "$kind" = video ]; then PR_VIDEO_NAME=$name; else PR_AUDIO_NAME=$name; fi
+  adb shell mkdir -p "/sdcard/$sub" >/dev/null 2>&1 || true
+  if [ ! -s "$clip" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
+    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 -o "$clip" "$url" \
+      || { echo "FIXTURE $name: the download failed ($url)"; return 1; }
+  fi
+  if [ "$(stat -c %s "$clip")" != "$size" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
+    echo "FIXTURE $name: size or sha256 does not match, so it was not used"; return 1
+  fi
+  adb push "$clip" "$dest" >/dev/null 2>&1 || { echo "FIXTURE $name: the push failed"; return 1; }
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$dest" >/dev/null 2>&1 || true
+  for i in 1 2 3 4 5 6; do
+    row=$(adb shell content query --uri content://media/external/file --projection _id:_data:_size:is_pending 2>/dev/null \
+          | tr -d '\r' | grep -aF "$dest," | head -1)
+    if [ -n "$row" ]; then break; fi
+    sleep 3
+  done
+  echo "FIXTURE $name: ${row:-<no MediaStore row>}"
+  if [ -n "$row" ]; then return 0; fi
+  return 1
+}
+
+pr_b64() { # $1 = label: the PNG, full size in the artifact and chunked into the log
+  local label=$1 f="${OUT:-/tmp/ci}/shots/$1.png" b64 n i sz sig
+  if [ ! -s "$f" ]; then echo "B64 $label MISSING (no file at $f)"; return 1; fi
+  sz=$(stat -c %s "$f")
+  sig=$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')
+  if [ "$sig" != "89504e470d0a1a0a" ]; then echo "B64 $label NOT A PNG (first bytes $sig)"; return 1; fi
+  if ! tail -c 12 "$f" | od -An -tx1 | tr -d ' \n' | grep -q '49454e44ae426082'; then
+    echo "B64 $label INCOMPLETE PNG (no IEND at the end, $sz bytes)"; return 1
+  fi
+  b64=$(base64 -w0 "$f")
+  n=$(( (${#b64} + 399) / 400 ))
+  echo "B64 $label HEAD bytes=$sz sha256=$(sha256sum "$f" | cut -d' ' -f1) chunks=$n"
+  for i in $(seq 0 $((n - 1))); do
+    echo "B64 $label $(printf '%04d' "$i") ${b64:$((i * 400)):400}"
+  done
+  echo "B64 $label END"
+}
+
+player_review() { # $1 = version label; the app is already in the foreground on its first screen
+  local label=${1:-player} pkg=app.vd.player i focus perm seen ok_video=0 ok_music=0 cx cy
+  echo "----- player[$label]: the two screens the owner asked to see -----"
+
+  for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
+    adb shell pm grant "$pkg" "android.permission.$perm" >/dev/null 2>&1 || true
+    seen=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -F "android.permission.$perm: granted=" | head -1)
+    echo "-- [$label] $perm ${seen:-<not declared>}"
+  done
+
+  pr_fixture video Movies || echo "-- [$label] the video fixture is not on the device"
+  pr_fixture audio Music || echo "-- [$label] the audio fixture is not on the device"
+
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am start -W -n "$pkg/app.vp.MainActivity" >/dev/null 2>&1 || true
+  for i in 1 2 3 4; do
+    sleep 4
+    focus=$(pr_focus)
+    case "$focus" in
+      *"$pkg/"*) echo "-- [$label] the app holds the screen (check $i): $focus"; break ;;
+      *) echo "-- [$label] the app is not in front (check $i): $focus" ;;
+    esac
+  done
+  sleep 2
+  capture "pr-$label-home"
+  echo "-- [$label] home screen: $(pr_nodes "pr-$label-home")"
+
+  echo "-- [$label] A: the video screen"
+  if pr_tap "pr-$label-home" '\.mp4|DuckandC|فيديو|الفيديوهات'; then
+    sleep 6
+    echo "-- [$label] focus after opening the clip: $(pr_focus)"
+    adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+    sleep 2
+    capture "pr-$label-video"
+    echo "-- [$label] video screen: $(pr_nodes "pr-$label-video")"
+    pr_b64 "pr-$label-video" && ok_video=1
+  else
+    echo "-- [$label] A: no clip row on the home screen; opening the clip by intent instead"
+    adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/${PR_VIDEO_NAME:-clip.mp4}" -t video/mp4 -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
+    sleep 7
+    adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+    sleep 2
+    capture "pr-$label-video"
+    echo "-- [$label] focus after the intent: $(pr_focus)"
+    echo "-- [$label] video screen (by intent): $(pr_nodes "pr-$label-video")"
+    pr_b64 "pr-$label-video" && ok_video=1
+  fi
+
+  echo "-- [$label] B: the music screen"
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am start -W -n "$pkg/app.vp.MainActivity" >/dev/null 2>&1 || true
+  sleep 6
+  if pr_tap "pr-$label-musichome" 'موسيقى|الصوتيات|أغاني|الأغاني|Music|Audio'; then
+    sleep 3
+    capture "pr-$label-musiclist"
+    echo "-- [$label] music list: $(pr_nodes "pr-$label-musiclist")"
+    if pr_tap "pr-$label-musiclist" '\.mp3|mpthreetest'; then
+      sleep 6
+      capture "pr-$label-music"
+      echo "-- [$label] music player: $(pr_nodes "pr-$label-music")"
+      pr_b64 "pr-$label-music" && ok_music=1
+    else
+      echo "-- [$label] B: no song row in the music list"
+    fi
+  else
+    echo "-- [$label] B: no music section on the home screen"
+  fi
+  if [ "$ok_music" = 0 ]; then
+    echo "-- [$label] B: opening the song by intent instead"
+    adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Music/${PR_AUDIO_NAME}" -t audio/mpeg -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
+    sleep 7
+    capture "pr-$label-music"
+    echo "-- [$label] focus after the intent: $(pr_focus)"
+    echo "-- [$label] music screen (by intent): $(pr_nodes "pr-$label-music")"
+    pr_b64 "pr-$label-music" && ok_music=1
+  fi
+
+  echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
+  adb shell dumpsys activity exit-info "$pkg" 2>/dev/null | tr -d '\r' | head -4
+  echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
+
+  if [ "$ok_video" = 1 ] && [ "$ok_music" = 1 ]; then
+    echo "-- [$label] VERDICT: both screens captured"
+    return 0
+  fi
+  echo "-- [$label] VERDICT: NOT MEASURED — video=$ok_video music=$ok_music; what each screen actually showed is above"
+  return 1
+}
+
 # Player review stages, run on every player build from now on.
 #
 # Check 1 — the subtitles past the first minute: play the English clip, run «ترجمة آلية من الصوت»,
@@ -163,7 +381,7 @@ player_move() { # $1 = version label; the media move into Download
   return 0
 }
 
-player_review() { # $1 = version label
+player_review_checks() { # $1 = version label
   local tag=$1 clip
   clip=$(player_fixture)
   if [ -z "$clip" ]; then
