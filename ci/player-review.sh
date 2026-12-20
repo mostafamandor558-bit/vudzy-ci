@@ -139,6 +139,99 @@ pr_video_open() { # $1 = package: force-stops, opens the app, taps the clip row
   pr_tap "pr-videoopen" '\.mp4|DuckandC|فيديو|الفيديوهات'
 }
 
+pr_rows() { # $1 = dump label: the top and bottom control rows, and how each button is drawn
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${H:-1920}" <<'PYR'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('ROWS: no dump'); raise SystemExit(0)
+H = int(sys.argv[2])
+def rect(n):
+    try:
+        x1, y1, x2, y2 = [int(v) for v in (n.get('bounds') or '').replace('][', ',').strip('[]').split(',')]
+        return (x1, y1, x2, y2)
+    except Exception:
+        return None
+top, bot = [], []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    r = rect(n)
+    if r is None:
+        continue
+    if r[1] < H * 0.28:
+        top.append((t, d, r))
+    elif r[1] > H * 0.70:
+        bot.append((t, d, r))
+def fmt(rows):
+    return ' ; '.join(('text=%r' % t if t else 'glyph=%r' % d) + ' @%d,%d' % (r[0], r[1]) for t, d, r in rows)[:700]
+print('TOP ROW: ' + (fmt(top) or '<empty>'))
+print('BOTTOM ROW: ' + (fmt(bot) or '<empty>'))
+pat = re.compile(r'rotate|rotation|تدوير|دوران', re.I)
+print('ROTATE: top=%d bottom=%d' % (sum(1 for t, d, r in top if pat.search(t + ' ' + d)),
+                                    sum(1 for t, d, r in bot if pat.search(t + ' ' + d))))
+ab = [(t, d) for t, d, r in bot if re.search(r'^\s*A-?B\s*$', t, re.I)]
+print('A-B: ' + ('drawn as text %r' % (ab[0][0],) if ab else 'no node reads A-B in the bottom row'))
+PYR
+}
+
+pr_title_check() { # $1 = dump label: does a button in the top row sit on top of the file title
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${H:-1920}" <<'PYT'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('TITLE CHECK: no dump'); raise SystemExit(0)
+H = int(sys.argv[2])
+def rect(n):
+    try:
+        x1, y1, x2, y2 = [int(v) for v in (n.get('bounds') or '').replace('][', ',').strip('[]').split(',')]
+        return (x1, y1, x2, y2)
+    except Exception:
+        return None
+top = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    r = rect(n)
+    if (t or d) and r is not None and r[1] < H * 0.28:
+        top.append((t, d, r, n.get('clickable') == 'true'))
+cands = [x for x in top if (x[0] or x[1]) and not x[3]]
+if not cands:
+    print('TITLE CHECK: no non-clickable text in the top row, so there is no title to judge')
+    raise SystemExit(0)
+title = max(cands, key=lambda x: (x[2][2] - x[2][0]) * (x[2][3] - x[2][1]))
+tx1, ty1, tx2, ty2 = title[2]
+hits = []
+for t, d, r, c in top:
+    if (t, d) == (title[0], title[1]) or not (t or d) or not c:
+        continue
+    if not (r[2] < tx1 or r[0] > tx2 or r[3] < ty1 or r[1] > ty2):
+        hits.append('%r @%d,%d' % (t or d, r[0], r[1]))
+print('TITLE: %r @%d,%d-%d,%d' % (title[0] or title[1], tx1, ty1, tx2, ty2))
+print('TITLE CHECK: ' + ('OVERLAPPED by ' + ', '.join(hits) if hits else 'clear of every button in the top row'))
+PYT
+}
+
+pr_speed_panel() { # $1 = dump label: is a speed list open on this screen
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYS'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('SPEED: no dump'); raise SystemExit(0)
+vals, labels = [], []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    if re.search(r'^\s*(0[.,]5x|1[.,]0?x|1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x)\s*$', t, re.I):
+        vals.append(t)
+    if re.search(r'سرعة|speed', t, re.I):
+        labels.append(t)
+print('SPEED: values on screen %s, labels %s -> the list is %s' % (vals or 'none', labels or 'none', 'OPEN' if len(vals) > 1 else 'closed'))
+PYS
+}
+
 player_review() { # $1 = version label; the app is already in the foreground on its first screen
   local label=${1:-player} pkg=app.vd.player i focus perm seen ok_video=0 ok_music=0 ok_speedlist=0 ok_speedafter=0 ok_bright=0 cx cy
   echo "----- player[$label]: the two screens the owner asked to see -----"
@@ -175,6 +268,8 @@ player_review() { # $1 = version label; the app is already in the foreground on 
     sleep 2
     capture "pr-$label-video"
     echo "-- [$label] video screen: $(pr_nodes "pr-$label-video")"
+    pr_rows "pr-$label-video"
+    pr_title_check "pr-$label-video"
     pr_b64 "pr-$label-video" && ok_video=1
   else
     echo "-- [$label] A: no clip row on the home screen; opening the clip by intent instead"
@@ -234,12 +329,19 @@ player_review() { # $1 = version label; the app is already in the foreground on 
       sleep 2
       capture "pr-$label-speedlist"
       echo "-- [$label] speed list open: $(pr_nodes "pr-$label-speedlist")"
+      pr_speed_panel "pr-$label-speedlist"
       pr_b64 "pr-$label-speedlist" && ok_speedlist=1
       if pr_tap "pr-$label-speedlist" '^(1[.,]5x|1[.,]25x|1[.,]75x|2x|2[.,]0x|×1[.,]5|×2)$'; then
         sleep 3
         capture "pr-$label-speedafter"
-        echo "-- [$label] three seconds after picking a speed: $(pr_nodes "pr-$label-speedafter")"
+        echo "-- [$label] about 3s after picking a speed: $(pr_nodes "pr-$label-speedafter")"
+        pr_speed_panel "pr-$label-speedafter"
         pr_b64 "pr-$label-speedafter" && ok_speedafter=1
+        sleep 2
+        capture "pr-$label-speedafter5"
+        echo "-- [$label] about 5s after picking a speed: $(pr_nodes "pr-$label-speedafter5")"
+        pr_speed_panel "pr-$label-speedafter5"
+        pr_b64 "pr-$label-speedafter5"
       else
         echo "-- [$label] C: the list is open but no speed other than 1x was in it"
       fi
