@@ -4,7 +4,12 @@
 # A — the video screen: open the seeded public-domain clip from the app's own home screen,
 #     tap the picture so the control bar comes back, and capture it while it is showing.
 # B — the music screen: the music section, one song, then the player screen with its transport
-#     controls, captured the same way.
+#     controls, captured the same way, with the track playing.
+# C — the speed list: open it from the control bar, capture it, pick a speed other than 1x, then
+#     capture 2.5 seconds later, where the list must be gone and the new speed on the button.
+# D — the brightness: set the emulator's own brightness low, open the clip again, and report what
+#     the player window asks for. A framebuffer capture cannot show a backlight, so the evidence
+#     here is the window's screenBrightness attribute next to the system setting.
 #
 # The clip is never stored in this repository and is never a clip of ours: it is a public-domain film
 # ("Duck and Cover", 1951, a US federal government work, English narration, 9:15) named on the
@@ -126,8 +131,16 @@ pr_b64() { # $1 = label: the PNG, full size in the artifact and chunked into the
   echo "B64 $label END"
 }
 
+pr_video_open() { # $1 = package: force-stops, opens the app, taps the clip row
+  adb shell am force-stop "$1" >/dev/null 2>&1 || true
+  sleep 1
+  adb shell am start -W -n "$1/app.vp.MainActivity" >/dev/null 2>&1 || true
+  sleep 6
+  pr_tap "pr-videoopen" '\.mp4|DuckandC|فيديو|الفيديوهات'
+}
+
 player_review() { # $1 = version label; the app is already in the foreground on its first screen
-  local label=${1:-player} pkg=app.vd.player i focus perm seen ok_video=0 ok_music=0 cx cy
+  local label=${1:-player} pkg=app.vd.player i focus perm seen ok_video=0 ok_music=0 ok_speedlist=0 ok_speedafter=0 ok_bright=0 cx cy
   echo "----- player[$label]: the two screens the owner asked to see -----"
 
   for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
@@ -188,7 +201,14 @@ player_review() { # $1 = version label; the app is already in the foreground on 
       sleep 6
       capture "pr-$label-music"
       echo "-- [$label] music player: $(pr_nodes "pr-$label-music")"
-      pr_b64 "pr-$label-music" && ok_music=1
+      if pr_tap "pr-$label-music" '^(play|تشغيل)$'; then
+        sleep 3
+        capture "pr-$label-musicplay"
+        echo "-- [$label] music player after pressing play: $(pr_nodes "pr-$label-musicplay")"
+        pr_b64 "pr-$label-musicplay" && ok_music=1
+      else
+        pr_b64 "pr-$label-music" && ok_music=1
+      fi
     else
       echo "-- [$label] B: no song row in the music list"
     fi
@@ -205,15 +225,57 @@ player_review() { # $1 = version label; the app is already in the foreground on 
     pr_b64 "pr-$label-music" && ok_music=1
   fi
 
+  echo "-- [$label] C: the speed list"
+  if pr_video_open "$pkg"; then
+    sleep 5
+    adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+    sleep 2
+    if pr_tap "pr-$label-speedbtn" '^(1x|1\.0x|x1)$|السرعة|سرعة|Speed'; then
+      sleep 2
+      capture "pr-$label-speedlist"
+      echo "-- [$label] speed list open: $(pr_nodes "pr-$label-speedlist")"
+      pr_b64 "pr-$label-speedlist" && ok_speedlist=1
+      if pr_tap "pr-$label-speedlist" '^(1[.,]5x|1[.,]25x|1[.,]75x|2x|2[.,]0x|×1[.,]5|×2)$'; then
+        sleep 3
+        capture "pr-$label-speedafter"
+        echo "-- [$label] three seconds after picking a speed: $(pr_nodes "pr-$label-speedafter")"
+        pr_b64 "pr-$label-speedafter" && ok_speedafter=1
+      else
+        echo "-- [$label] C: the list is open but no speed other than 1x was in it"
+      fi
+    else
+      echo "-- [$label] C: no speed control on the video screen"
+    fi
+  else
+    echo "-- [$label] C: the clip did not open again, so the speed list was not reached"
+  fi
+
+  echo "-- [$label] D: the clip after the emulator's own brightness is set low"
+  adb shell settings put system screen_brightness_mode 0 >/dev/null 2>&1 || true
+  adb shell settings put system screen_brightness 8 >/dev/null 2>&1 || true
+  sleep 1
+  echo "-- [$label] system brightness=$(adb shell settings get system screen_brightness | tr -d '\r') mode=$(adb shell settings get system screen_brightness_mode | tr -d '\r')"
+  if pr_video_open "$pkg"; then
+    sleep 6
+    echo "-- [$label] what the windows ask for: $(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'Window #|screenBrightness=' | grep -B1 'screenBrightness=' | tail -4 | tr '\n' ' ')"
+    capture "pr-$label-bright"
+    echo "-- [$label] screen with the clip open at low system brightness: $(pr_nodes "pr-$label-bright")"
+    pr_b64 "pr-$label-bright" && ok_bright=1
+  else
+    echo "-- [$label] D: the clip did not open again at low brightness"
+  fi
+  adb shell settings put system screen_brightness 200 >/dev/null 2>&1 || true
+
   echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
   adb shell dumpsys activity exit-info "$pkg" 2>/dev/null | tr -d '\r' | head -4
   echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
 
-  if [ "$ok_video" = 1 ] && [ "$ok_music" = 1 ]; then
-    echo "-- [$label] VERDICT: both screens captured"
+  echo "-- [$label] captures: video=$ok_video music=$ok_music speedlist=$ok_speedlist speedafter=$ok_speedafter bright=$ok_bright"
+  if [ "$ok_video" = 1 ] && [ "$ok_music" = 1 ] && [ "$ok_speedlist" = 1 ] && [ "$ok_speedafter" = 1 ] && [ "$ok_bright" = 1 ]; then
+    echo "-- [$label] VERDICT: every capture the owner asked for was taken"
     return 0
   fi
-  echo "-- [$label] VERDICT: NOT MEASURED — video=$ok_video music=$ok_music; what each screen actually showed is above"
+  echo "-- [$label] VERDICT: NOT MEASURED on at least one capture; what each screen actually showed is above"
   return 1
 }
 
