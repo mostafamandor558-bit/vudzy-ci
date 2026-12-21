@@ -1167,6 +1167,9 @@ player_checks_v256() { # the two things the owner asked to see on this build: su
   pr_fixture video Movies || echo '-- the video fixture is not on the device, so the subtitle check has nothing to play'
   pr_video_open "$pkg"
   sleep 8
+  echo '-- pausing the clip with a media key so the accessibility tree can settle (a playing video never goes idle)'
+  adb shell input keyevent 127 >/dev/null 2>&1 || true
+  sleep 4
   br_capture sub-open
   echo "-- the player screen: $(br_text sub-open | head -c 900)"
   echo "-- tappable on it: $(br_live sub-open | head -c 900)"
@@ -1255,6 +1258,15 @@ player_checks_v256() { # the two things the owner asked to see on this build: su
     echo "-- after the long press: $(br_text mv-hold | head -c 1200)"
     echo "-- tappable after it: $(br_live mv-hold | head -c 1200)"
     m=$(br_find mv-hold 'نقل|Move')
+    if [ -z "$m" ]; then
+      echo '-- no move entry in view; the action bar runs off the right edge, so it is scrolled horizontally once'
+      adb shell input swipe 700 315 180 315 400 >/dev/null 2>&1 || true
+      sleep 3
+      br_capture mv-hold2
+      echo "-- after scrolling the action bar: $(br_text mv-hold2 | head -c 1200)"
+      echo "-- tappable after scrolling: $(br_live mv-hold2 | head -c 1200)"
+      m=$(br_find mv-hold2 'نقل|Move')
+    fi
     if [ -z "$m" ]; then
       echo '-- no move entry after the long press'
     else
