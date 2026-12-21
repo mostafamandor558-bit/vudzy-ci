@@ -625,6 +625,43 @@ inv_addendum() { # the owner's addendum: bar order in both modes, the loop icon,
   return 0
 }
 
+tv_card() { # $1 = dump label, $2 = title regex, $3 = subtitle regex, $4 = which card: the card is a title with its subtitle just under it, so the pair is what identifies it
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" "$3" "${4:-1}" <<'PYC'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+t1 = re.compile(sys.argv[2]); t2 = re.compile(sys.argv[3]); want = int(sys.argv[4])
+nodes = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    if x2 - x1 < 6 or y2 - y1 < 6:
+        continue
+    nodes.append((x1, y1, x2, y2, t or d))
+titles = [n for n in nodes if t1.search(n[4])]
+subs = [n for n in nodes if t2.search(n[4])]
+titles.sort(key=lambda n: (n[1] // 80, -n[0]))
+hits = []
+for t in titles:
+    for s in subs:
+        if abs(s[1] - t[1]) < 220 and abs(s[0] - t[0]) < 460:
+            hits.append(t)
+            break
+if len(hits) < want:
+    raise SystemExit(0)
+n = hits[want - 1]
+print('%d|%d|%s|%s' % ((n[0] + n[2]) // 2, (n[1] + n[3]) // 2, '-', (n[4] + ' ' + t2.pattern)[:60]))
+PYC
+}
+
 # ---- app inventory --------------------------------------------------------
 # A build that is not ours: install it, list every screen it declares, open each one and photograph it,
 # then press each button on its main screen one at a time and record where each lands.
@@ -958,126 +995,131 @@ run_tv() {
   br_capture tv-home
   br_dialogs tv-home-dialog
   echo "-- the home says: $(br_text tv-home | head -c 1500)"
-  echo "-- tappable on it: $(br_live tv-home)"
+  echo "-- every labelled node on the home, top to bottom: $(inv_sorted tv-home | head -34 | tr '\n' '|' | head -c 1300)"
   echo "-- the window on top: $(pr_focus)"
   echo "-- every fatal so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -acE 'FATAL EXCEPTION')"
 
-  echo '----- 2: each of the four cards opens its list -----'
+  echo '----- 2: the four cards, one at a time -----'
   i=0
-  for m in 'شوفتهم أفلام' 'شوفتهم مسلسلات' 'عايز أشوفهم أفلام' 'عايز أشوفهم مسلسلات'; do
+  for pair in 'شوفتهم|أفلام' 'عايز اشوفهم|أفلام' 'شوفتهم|مسلسلات' 'عايز اشوفهم|مسلسلات'; do
     i=$((i+1))
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-    sleep 2
-    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-    sleep 7
-    br_capture "tv-card$i-before"
-    m2=$(br_find "tv-card$i-before" "$m")
-    if [ -z "$m2" ]; then echo "-- card $i «$m» is not on the home screen"; continue; fi
-    echo "-- card $i «$m»: $m2"
-    br_tap_xy "$m2"
-    sleep 3
+    t1=${pair%%|*}; t2=${pair#*|}
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+    dump_fresh "tv-card$i-before" >/dev/null 2>&1 || true
+    m=$(tv_card "tv-card$i-before" "$t1" "$t2" 1)
+    if [ -z "$m" ]; then
+      case "$i" in
+        1) m='788|622|-|drawn position card 1' ;;
+        2) m='293|622|-|drawn position card 2' ;;
+        3) m='788|970|-|drawn position card 3' ;;
+        *) m='293|970|-|drawn position card 4' ;;
+      esac
+      echo "-- card $i «$t1 $t2»: not in the dump, so tapping where it is drawn"
+    fi
+    echo "-- card $i «$t1 $t2»: $m"
+    br_tap_xy "$m"; sleep 5
     br_capture "tv-card$i-list"
-    echo "-- the list for «$m» says: $(br_text "tv-card$i-list" | head -c 900)"
-    echo "-- tappable there: $(br_live "tv-card$i-list" | head -c 700)"
-    echo "-- the search control on it: $(br_text "tv-card$i-list" | grep -aoE 'بحث|ابحث|Search' | head -2 | tr '\n' '|')"
+    echo "-- the list for «$t1 $t2» says: $(br_text "tv-card$i-list" | head -c 900)"
+    echo "-- every labelled node there: $(inv_sorted "tv-card$i-list" | head -20 | tr '\n' '|' | head -c 800)"
+    echo "-- the window on top: $(pr_focus)"
   done
 
-  echo '----- 3: search Breaking Bad, seasons, episodes, two ticked -----'
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 7
-  br_capture tv-search-open
-  m=$(br_find tv-search-open 'بحث|ابحث|Search')
-  if [ -n "$m" ]; then echo "-- the search control: $m"; br_tap_xy "$m"; sleep 3; else echo '-- no search control on the home'; fi
-  br_capture tv-search-field
-  echo "-- the search screen: $(br_text tv-search-field | head -c 800)"
-  echo "-- tappable there: $(br_live tv-search-field | head -c 700)"
-  adb shell input text 'Breaking%sBad' >/dev/null 2>&1 || true
-  adb shell input keyevent 66 >/dev/null 2>&1 || true
-  sleep 6
-  br_capture tv-search-result
-  echo "-- the result screen: $(br_text tv-search-result | head -c 1200)"
-  echo "-- tappable there: $(br_live tv-search-result | head -c 900)"
-  m=$(br_find tv-search-result 'Breaking|Bad')
-  if [ -n "$m" ]; then
-    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 6
-    br_capture tv-series
-    echo "-- the series screen: $(br_text tv-series | head -c 1400)"
-    echo "-- tappable there: $(br_live tv-series | head -c 1000)"
-    m=$(br_find tv-series 'الموسم|مواسم|Seasons')
-    if [ -n "$m" ]; then echo "-- the seasons: $m"; br_tap_xy "$m"; sleep 5; br_capture tv-seasons; echo "-- the season screen: $(br_text tv-seasons | head -c 1400)"; echo "-- tappable: $(br_live tv-seasons | head -c 1000)"; fi
-  else
-    echo '-- the series result is not on the screen'
-  fi
-
-  echo '----- 4: Inception with no key, then The Godfather -----'
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 7
-  m=$(br_find tv-search-open 'بحث|ابحث|Search')
-  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
-  adb shell input text 'Inception' >/dev/null 2>&1 || true
-  adb shell input keyevent 66 >/dev/null 2>&1 || true
-  sleep 6
-  br_capture tv-inception
-  echo "-- the Inception search says: $(br_text tv-inception | head -c 1200)"
-  echo "-- the wording for an unknown: $(br_text tv-inception | grep -aoE 'مش متأكد|غير متأكد|مش معروف' | tr '\n' '|')"
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 7
-  m=$(br_find tv-search-open 'بحث|ابحث|Search')
-  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
-  adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true
-  adb shell input keyevent 66 >/dev/null 2>&1 || true
-  sleep 6
-  br_capture tv-godfather
-  echo "-- the Godfather search says: $(br_text tv-godfather | head -c 1400)"
-  echo "-- tappable there: $(br_live tv-godfather | head -c 900)"
-
-  echo '----- 5: settings -----'
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 7
-  m=$(br_find tv-home 'الإعدادات|إعدادات|Settings')
-  if [ -n "$m" ]; then echo "-- settings: $m"; br_tap_xy "$m"; sleep 4; else echo '-- no settings control on the home'; fi
+  echo '----- 3: settings from the gear, the update row and share -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  adb shell input tap 120 150 >/dev/null 2>&1 || true
+  sleep 5
   br_capture tv-settings
-  echo "-- the settings screen: $(br_text tv-settings | head -c 1400)"
-  echo "-- tappable there: $(br_live tv-settings | head -c 900)"
-  echo "-- the update wording: $(br_text tv-settings | grep -aoE 'مفيش تحديث[^|]{0,30}|تحديث متاح' | tr '\n' '|')"
-  m=$(br_find tv-settings 'شارك التطبيق|شارك|Share')
+  echo "-- the settings screen says: $(br_text tv-settings | head -c 1600)"
+  echo "-- every labelled node on it: $(inv_sorted tv-settings | head -30 | tr '\n' '|' | head -c 1300)"
+  echo "-- the version on it: $(br_text tv-settings | grep -aoE 'Vudzy TV [0-9.]+|الإصدار [0-9.]+' | head -3 | tr '\n' '|')"
+  echo "-- the update wording: $(br_text tv-settings | grep -aoE 'مفيش تحديث[^|]{0,30}|تحديث متاح|دور على تحديث' | tr '\n' '|')"
+  m=$(br_find tv-settings 'شارك التطبيق|شارك')
   if [ -n "$m" ]; then
-    echo "-- the share control: $m"
-    br_tap_xy "$m"
-    sleep 4
+    echo "-- the share control: $m"; br_tap_xy "$m"; sleep 5
     br_capture tv-share
-    echo "-- after the share tap the window is: $(pr_focus)"
-    echo "-- the share sheet says: $(br_text tv-share | head -c 900)"
+    echo "-- the share sheet says: $(br_text tv-share | head -c 800)"
+    echo "-- the window on top: $(pr_focus)"
   else
     echo '-- no share control on the settings screen'
   fi
 
-  echo '----- 6: long-press an item in a list -----'
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 7
-  m=$(br_find tv-home 'شوفتهم أفلام')
-  [ -n "$m" ] && { br_tap_xy "$m"; sleep 4; }
-  br_capture tv-lists
-  echo "-- the list: $(br_text tv-lists | head -c 900)"
-  echo "-- tappable in it: $(br_live tv-lists | head -c 900)"
-  m=$(br_live tv-lists | tr ';' '\n' | head -1)
+  echo '----- 4: search Breaking Bad, the seasons and the episodes -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home2 >/dev/null 2>&1 || true
+  m=$(br_find tv-home2 'دوّر على فيلم')
+  echo "-- the search field on the home: ${m:-not found}"
   if [ -n "$m" ]; then
-    echo "-- long-pressing the first row: $m"
-    br_longpress "$m"
-    sleep 3
+    br_tap_xy "$m"; sleep 3
+    adb shell input text 'Breaking%sBad' >/dev/null 2>&1 || true; sleep 2
+    adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 9
+  fi
+  br_capture tv-search-bb
+  echo "-- the Breaking Bad search says: $(br_text tv-search-bb | head -c 1200)"
+  echo "-- every labelled node there: $(inv_sorted tv-search-bb | head -26 | tr '\n' '|' | head -c 1100)"
+  m=$(br_find tv-search-bb 'Breaking')
+  if [ -n "$m" ]; then
+    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 7
+    br_capture tv-series
+    echo "-- the series screen says: $(br_text tv-series | head -c 1600)"
+    echo "-- every labelled node on it: $(inv_sorted tv-series | head -30 | tr '\n' '|' | head -c 1300)"
+    echo "-- the season and episode wording: $(br_text tv-series | grep -aoE 'الموسم [0-9]+|[0-9]+ حلقة|[0-9]+ مواسم|S[0-9]+E[0-9]+' | head -8 | tr '\n' '|')"
+    n=0
+    for lbl in $(inv_sorted tv-series | grep -oE '[0-9]+,[0-9]+ .*(حلقة|S[0-9]+E[0-9]+|تحديد|اختيار).*' | head -2 | awk '{print $1}'); do
+      n=$((n+1))
+      echo "-- ticking episode row $n at $lbl"
+      adb shell input tap "${lbl%%,*}" "$(printf '%s' "$lbl" | cut -d, -f2)" >/dev/null 2>&1 || true
+      sleep 3
+    done
+    br_capture tv-series-ticked
+    echo "-- after ticking the series screen says: $(br_text tv-series-ticked | head -c 1200)"
+  else
+    echo '-- the series is not on the search screen'
+  fi
+
+  echo '----- 5: Inception with no key -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home3 >/dev/null 2>&1 || true
+  m=$(br_find tv-home3 'دوّر على فيلم')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'Inception' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 9; }
+  br_capture tv-inception
+  echo "-- the Inception search says: $(br_text tv-inception | head -c 1400)"
+  echo "-- the wording for an unknown: $(br_text tv-inception | grep -aoE 'مش متأكد|غير متأكد|مش معروف|غير معروف' | tr '\n' '|')"
+  echo "-- every labelled node there: $(inv_sorted tv-inception | head -24 | tr '\n' '|' | head -c 1000)"
+
+  echo '----- 6: The Godfather, its three parts -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home4 >/dev/null 2>&1 || true
+  m=$(br_find tv-home4 'دوّر على فيلم')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 9; }
+  br_capture tv-godfather
+  echo "-- the Godfather search says: $(br_text tv-godfather | head -c 1500)"
+  echo "-- the part wording: $(br_text tv-godfather | grep -aoE 'الجزء (الأول|الثاني|الثالث|الاول|الثانى|الثالث)|Part (I|II|III)|1972|1974|1990' | head -8 | tr '\n' '|')"
+  echo "-- every labelled node there: $(inv_sorted tv-godfather | head -26 | tr '\n' '|' | head -c 1100)"
+
+  echo '----- 7: long-press an item in a list -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home5 >/dev/null 2>&1 || true
+  m=$(tv_card tv-home5 'عايز اشوفهم' 'مسلسلات' 1)
+  [ -z "$m" ] && m='293|970|-|drawn position card 4'
+  echo "-- the list to open: $m"; br_tap_xy "$m"; sleep 5
+  br_capture tv-lists
+  echo "-- the list says: $(br_text tv-lists | head -c 1200)"
+  echo "-- every labelled node in it: $(inv_sorted tv-lists | head -24 | tr '\n' '|' | head -c 1000)"
+  m=$(br_find tv-lists 'Breaking|Bad')
+  if [ -n "$m" ]; then
+    echo "-- the row to hold: $m"; br_longpress "$m"; sleep 3
     br_capture tv-hold
-    echo "-- after the long press: $(br_text tv-hold | head -c 1200)"
-    echo "-- tappable after it: $(br_live tv-hold | head -c 900)"
+    echo "-- after the long press the screen says: $(br_text tv-hold | head -c 1200)"
+    echo "-- every labelled node after it: $(inv_sorted tv-hold | head -24 | tr '\n' '|' | head -c 1000)"
+    echo "-- the window on top: $(pr_focus)"
+  else
+    echo '-- no saved series row in that list, so nothing to hold'
   fi
 
   echo "-- the fatal block, if any:"
