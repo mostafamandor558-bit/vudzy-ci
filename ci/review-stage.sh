@@ -582,8 +582,8 @@ for n in root.iter('node'):
     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
     if x2 - x1 < 8 or y2 - y1 < 8:
         continue
-    if cx < 0 or cx > w or cy < 120 or cy > h - 120:
-        continue
+    if cx < 0 or cx > w or cy < 230 or cy > h - 120:
+        continue          # 230 keeps the app's own toolbar out of the page
     print('%d|%d|%s|%s' % (cx, cy, 'C' if n.get('clickable') == 'true' else '-', hay[:70]))
     raise SystemExit(0)
 PYF
@@ -631,7 +631,7 @@ for n in root.iter('node'):
     except Exception:
         continue
     cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-    if x2 - x1 < 8 or y2 - y1 < 8 or cx > w or cy > h:
+    if x2 - x1 < 8 or y2 - y1 < 8 or cx > w or cy > h or cy < 230:
         continue
     out.append('%s@%d,%d' % ((t or d)[:34], cx, cy))
 print(' ; '.join(out)[:1000])
@@ -665,6 +665,11 @@ for n in root.iter('node'):
     print('%d|%d|%s|%s' % (cx, cy, 'C', hay[:70]))
     raise SystemExit(0)
 PYF
+}
+
+br_capture() { # $1 = label: the screenshot, in the artifact and in the log
+  capture "$1"
+  pr_b64 "$1" || true
 }
 
 br_dialogs() { # $1 = label prefix: dismiss consent, popup and permission dialogs, saying what each asked
@@ -726,7 +731,7 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
 }
 
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m found i
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m found i blocked
   echo '===== browser review: a real film site, walked the way a person would ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -769,16 +774,40 @@ run_browser() {
   echo "-- open: $BR_SITE"
   br_open_url "$BR_SITE" || true
   echo "-- focus after the launch: $(pr_focus)"
-  capture br-site
+  br_capture br-site
   br_dialogs br-site-dialog
-  capture br-site-after-dialogs
+  br_capture br-site-after-dialogs
   echo "-- the site heading: $(br_heading br-site-after-dialogs)"
   echo "-- what the site says: $(br_text br-site-after-dialogs | head -c 1600)"
   echo "-- tappable on the site: $(br_live br-site-after-dialogs)"
 
+  blocked=no
+  if br_text br-site-after-dialogs | grep -qE 'السيرفر شافك|مشهد محذوف|جرب مرة تانية'; then
+    blocked=yes
+    echo '-- the site answered with its own block page instead of the home page'
+    m=$(br_find br-site-after-dialogs 'جرب مرة تانية')
+    if [ -n "$m" ]; then
+      echo "-- the site offers a retry; taking it: $m"
+      br_tap_xy "$m"
+      sleep 20
+      br_capture br-site-retry
+      echo "-- after the retry the site says: $(br_text br-site-retry | head -c 1200)"
+      echo "-- the heading after the retry: $(br_heading br-site-retry)"
+      if ! br_text br-site-retry | grep -qE 'السيرفر شافك|مشهد محذوف'; then blocked=no; fi
+    else
+      echo '-- the block page offers no retry button'
+    fi
+  fi
+  if [ "$blocked" = yes ]; then
+    echo '-- VERDICT site: the site refused this client with its own block page, so no film page was ever served'
+    echo '-- VERDICT app: the page was fetched and rendered inside the app (its own toolbar and the page text are on screen)'
+    echo "-- the app is still the focused window: $(pr_focus)"
+    br_disk 'after the block page'
+    return 0
+  fi
+
   echo '----- one level in: a film -----'
-  m=""
-  if m=$(br_find br-site-after-dialogs 'بحث|Search|ابحث'); then :; fi
+  m=$(br_find br-site-after-dialogs 'بحث|Search|ابحث')
   if [ -n "$m" ]; then
     echo "-- the site search: $m"
     br_tap_xy "$m"
@@ -786,7 +815,7 @@ run_browser() {
     adb shell input text "$BR_FILM" >/dev/null 2>&1 || true
     adb shell input keyevent 66 >/dev/null 2>&1 || true
     sleep 7
-    capture br-search
+    br_capture br-search
     echo "-- the search results say: $(br_text br-search | head -c 1200)"
     echo "-- tappable in the results: $(br_live br-search)"
     m=$(br_find br-search "$BR_FILM")
@@ -804,9 +833,8 @@ run_browser() {
   fi
   br_tap_xy "$m"
   sleep 7
-  capture br-film
   br_dialogs br-film-dialog
-  capture br-film-page
+  br_capture br-film-page
   echo "-- the film page heading: $(br_heading br-film-page)"
   echo "-- what the film page offers: $(br_offer br-film-page)"
   echo "-- the film page says: $(br_text br-film-page | head -c 2500)"
@@ -818,7 +846,7 @@ run_browser() {
     echo "-- the download control: $m"
     br_tap_xy "$m"
     sleep 5
-    capture br-after-download-tap
+    br_capture br-after-download-tap
     echo "-- right after the download tap: $(br_offer br-after-download-tap)"
     echo "-- the screen says: $(br_text br-after-download-tap | head -c 1800)"
     echo "-- tappable now: $(br_live br-after-download-tap)"
@@ -828,7 +856,7 @@ run_browser() {
       echo "-- the second control a person would tap: $m"
       br_tap_xy "$m"
       sleep 6
-      capture br-after-second-tap
+      br_capture br-after-second-tap
       echo "-- right after the second tap: $(br_offer br-after-second-tap)"
       echo "-- the screen says: $(br_text br-after-second-tap | head -c 1800)"
       echo "-- focus after the second tap: $(pr_focus)"
@@ -846,7 +874,7 @@ run_browser() {
     echo "-- poll $i (about $((i * 5))s): ${found:-<nothing on disk>}"
     [ -n "$found" ] && break
   done
-  capture br-after-wait
+  br_capture br-after-wait
   br_disk 'after the wait'
   echo "-- focus at the end: $(pr_focus)"
   echo '-- browser review finished'
