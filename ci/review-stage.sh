@@ -379,10 +379,35 @@ pr_pick_if_listed() { # $1 = label of the open panel: pick a speed inside it, th
   return 1
 }
 
-pr_screens() { # $1 = version label: every way into the speed control, one capture each
-  local label=${1:-player} pkg=app.vd.player perm seen coords x y ok=0
+pr_hold_capture() { # $1 = label, $2 = hold ms: shoots while the finger is still down
+  local label=$1 ms=${2:-1600} x=$(( ${W:-1080} / 2 )) y=$(( ${H:-1920} / 2 ))
+  ( adb shell input swipe "$x" "$y" "$x" "$y" "$ms" >/dev/null 2>&1 & )
+  sleep 1
+  capture "$label"
+  echo "-- [$label] nodes while the finger is down: $(pr_nodes "$label")"
+  echo "-- [$label] $(pr_speed_panel "$label")"
+  pr_b64 "$label" || true
+  sleep 2
+}
 
-  echo "----- player[$label]: every entry point to the speed control -----"
+pr_hold_drag() { # $1 = label, $2 = target x, $3 = target y: hold, move to the speed, let go
+  local label=$1 tx=$2 ty=$3 x=$(( ${W:-1080} / 2 )) y=$(( ${H:-1920} / 2 ))
+  echo "-- [$label] hold at $x,$y then drag to $tx,$ty and let go"
+  adb shell input swipe "$x" "$y" "$tx" "$ty" 2000 >/dev/null 2>&1 || true
+  sleep 1
+  capture "$label-1s"
+  echo "-- [$label] about one second after letting go: $(pr_speed_panel "$label-1s") | $(pr_nodes "$label-1s")"
+  pr_b64 "$label-1s" || true
+  sleep 2
+  capture "$label-3s"
+  echo "-- [$label] about three seconds after letting go: $(pr_speed_panel "$label-3s") | $(pr_nodes "$label-3s")"
+  pr_b64 "$label-3s" || true
+}
+
+pr_screens() { # $1 = version label: the long-press speed panel first, then every other entry point
+  local label=${1:-player} pkg=app.vd.player perm seen coords x y tx ty ok=0
+
+  echo "----- player[$label]: the long-press speed panel, then the other ways in -----"
   for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
     adb shell pm grant "$pkg" "android.permission.$perm" >/dev/null 2>&1 || true
     seen=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -F "android.permission.$perm: granted=" | head -1)
@@ -397,29 +422,42 @@ pr_screens() { # $1 = version label: every way into the speed control, one captu
   pr_title_check "pr-$label-video"
   pr_b64 "pr-$label-video" && ok=1
 
-  echo "-- [$label] 1: a long press on the «1X» chip itself"
+  echo "-- [$label] A: the picture alone, then a hold on it"
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 2
+  capture "pr-$label-alone"
+  echo "-- [$label] after one tap the screen is: $(pr_nodes "pr-$label-alone")"
+  pr_hold_capture "pr-$label-hold" 1600
+
+  echo "-- [$label] A2: the same hold, dragging to a speed and letting go"
+  pr_open_clip "$pkg" video
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 2
+  coords=$(pr_coords "pr-$label-hold" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$')
+  if [ -n "$coords" ]; then
+    tx=$(printf '%s' "$coords" | cut -d' ' -f1); ty=$(printf '%s' "$coords" | cut -d' ' -f2)
+    echo "-- [$label] the panel put a speed at $tx,$ty"
+    pr_hold_drag "pr-$label-pick" "$tx" "$ty"
+  else
+    echo "-- [$label] the panel listed no speed in the dump, so the drag goes up from the finger"
+    pr_hold_drag "pr-$label-pick" $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 30 / 100 ))
+  fi
+
+  echo "-- [$label] B: the chip, a long press"
   coords=$(pr_coords "pr-$label-video" '^1x$')
   if [ -n "$coords" ]; then
     x=$(printf '%s' "$coords" | cut -d' ' -f1); y=$(printf '%s' "$coords" | cut -d' ' -f2)
-    echo "-- [$label] the chip is at $x,$y, holding there for 0.9s"
+    echo "-- [$label] the chip is at $x,$y"
     adb shell input swipe "$x" "$y" "$x" "$y" 900 >/dev/null 2>&1 || true
     sleep 1
     pr_shot "pr-$label-1-chiphold"
     pr_pick_if_listed "pr-$label-1-chiphold" || true
-  else
-    echo "-- [$label] 1: the chip is not in the dump"
   fi
 
-  echo "-- [$label] 2: a tap on the «1.0x» label beside the seek bar"
-  if pr_tap_at "pr-$label-video" '^1[.,]0x$'; then
-    sleep 1
-    pr_shot "pr-$label-2-label"
-    pr_pick_if_listed "pr-$label-2-label" || true
-  else
-    echo "-- [$label] 2: no «1.0x» label in the dump"
-  fi
+  echo "-- [$label] C: the «1.0x» label beside the seek bar"
+  pr_tap_at "pr-$label-video" '^1[.,]0x$' && { sleep 1; pr_shot "pr-$label-2-label"; pr_pick_if_listed "pr-$label-2-label" || true; } || true
 
-  echo "-- [$label] 3: the overflow «⋮» at the top right"
+  echo "-- [$label] D: the overflow «⋮» at the top right"
   pr_open_clip "$pkg" video
   adb shell input tap $(( ${W:-1080} * 893 / 1000 )) $(( ${H:-1920} * 42 / 1000 )) >/dev/null 2>&1 || true
   sleep 2
@@ -434,7 +472,7 @@ pr_screens() { # $1 = version label: every way into the speed control, one captu
     fi
   fi
 
-  echo "-- [$label] 4: the equaliser circle, then the headphones circle"
+  echo "-- [$label] E: the equaliser circle, then the headphones circle"
   pr_open_clip "$pkg" video
   adb shell input tap $(( ${W:-1080} * 111 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
   sleep 2
@@ -446,20 +484,15 @@ pr_screens() { # $1 = version label: every way into the speed control, one captu
   pr_shot "pr-$label-4-headphones"
   pr_pick_if_listed "pr-$label-4-headphones" || true
 
-  echo "-- [$label] 5: pause the video, then tap the «1X» chip"
+  echo "-- [$label] F: paused, then the chip"
   pr_open_clip "$pkg" video
   adb shell input tap $(( ${W:-1080} * 535 / 1000 )) $(( ${H:-1920} * 945 / 1000 )) >/dev/null 2>&1 || true
   sleep 1
   pr_shot "pr-$label-5-paused"
-  if pr_tap_at "pr-$label-5-paused" '^1x$'; then
-    sleep 1
-    pr_shot "pr-$label-5-paused-chip"
-    pr_pick_if_listed "pr-$label-5-paused-chip" || true
-  fi
+  pr_tap_at "pr-$label-5-paused" '^1x$' && { sleep 1; pr_shot "pr-$label-5-paused-chip"; pr_pick_if_listed "pr-$label-5-paused-chip" || true; } || true
 
   echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
   echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
-  echo "-- [$label] the video screen itself was captured: $ok"
   return 0
 }
 
