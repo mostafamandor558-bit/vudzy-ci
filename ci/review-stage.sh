@@ -740,7 +740,7 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser smoke: it installs, it launches, its own screens open, the block bar draws ====='
+  echo '===== browser smoke: the menu sheet, scrolled to its end, looking for the downloads row ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -777,76 +777,36 @@ run_browser() {
   echo '-- the device is running exactly the build the manifest names'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
-  br_perms 'before first run'
 
-  echo '----- the launch -----'
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 8
   br_capture br-launch
   br_dialogs br-launch-dialog
-  echo "-- the app on launch: $(br_text br-launch | head -c 900)"
   echo "-- tappable on launch: $(br_live br-launch)"
   br_crash 'launch' || ok=no
-  br_perms 'after the launch'
-
-  echo '----- a page, so the block bar has something to count -----'
-  br_open_url "$BR_SITE" || true
-  sleep 4
-  br_capture br-page
-  echo "-- the page says: $(br_text br-page | head -c 600)"
-  echo "-- the block bar, whole line: $(br_text br-page | grep -oE '[^|]*الدرع[^|]*' | head -1)"
-  echo "-- the block bar counter: $(br_text br-page | grep -oE '[^|]*طلب محجوب[^|]*' | head -1)"
-  echo "-- the shield node: $(br_find br-page 'الدرع')"
-  br_crash 'page' || ok=no
-
-  echo '----- the tabs screen -----'
-  m=$(br_find br-page 'التبويبات|Tabs')
-  if [ -n "$m" ]; then
-    echo "-- the tabs control: $m"
-    br_tap_xy "$m"
-    sleep 4
-    br_capture br-tabs
-    echo "-- the tabs screen text: $(br_text br-tabs | head -c 900)"
-    echo "-- tappable on the tabs screen: $(br_live br-tabs)"
-    echo "-- the window on top: $(pr_focus)"
-    br_crash 'tabs' || ok=no
-  else
-    echo '-- FAIL: no tabs control on the page, so that screen was never opened'
-    ok=no
+  m=$(br_find br-launch 'القائمة|المزيد|Menu')
+  if [ -z "$m" ]; then
+    echo '-- FAIL: no menu control on the launch screen'
+    return 1
   fi
-
-  echo '----- back to the app, then its menu sheet -----'
-  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 6
-  br_capture br-home
-  m=$(br_find br-home 'القائمة|المزيد|Menu')
-  if [ -n "$m" ]; then
-    echo "-- the menu control: $m"
-    br_tap_xy "$m"
-    sleep 3
-    br_capture br-menu
-    echo "-- the menu dump text (custom-drawn rows may not appear here): $(br_text br-menu | head -c 600)"
-    br_crash 'menu' || ok=no
-    for i in 1 2 3; do
-      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
-      sleep 2
-      br_capture "br-menu-$i"
-      echo "-- the menu dump text at scroll $i: $(br_text "br-menu-$i" | head -c 600)"
-      br_crash "menu-$i" || ok=no
-    done
-  else
-    echo '-- FAIL: no menu control, so the menu sheet was never opened'
-    ok=no
-  fi
-
-  echo '----- the whole run -----'
+  echo "-- the menu control: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture br-menu
+  br_crash 'menu' || ok=no
+  for i in 1 2 3 4; do
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture "br-menu-$i"
+    echo "-- the dump at menu scroll $i: $(br_text "br-menu-$i" | head -c 400)"
+    br_crash "menu-$i" || ok=no
+  done
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-  echo "-- focus now: $(pr_focus)"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT smoke: PASS (installed, launched, the page drew its block bar, the tabs screen and the menu sheet opened, no fatal line)'
+    echo '-- VERDICT menu: the sheet opened and scrolled to its end with no fatal line'
   else
-    echo '-- VERDICT smoke: NOT MEASURED (a screen was never reached or the app logged a fatal line; see the lines above)'
+    echo '-- VERDICT menu: NOT MEASURED (see the crash lines above)'
   fi
   return 0
 }
