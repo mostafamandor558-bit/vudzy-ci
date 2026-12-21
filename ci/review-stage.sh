@@ -898,20 +898,43 @@ run_browser() {
     br_capture "bb-$lbl"
     echo "-- [$lbl] the screen now: $(br_text "bb-$lbl" | head -c 700)"
     br_crash "bb-$lbl" || ok=no
+    adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
+    sleep 2
     adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-    sleep 3
+    sleep 6
   done
 
   echo '----- the 100MB download: the notification prompt left unanswered -----'
   echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
   adb shell pm revoke "$BR_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
   echo "-- POST_NOTIFICATIONS at the start: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo '-- a clean start before the download, so the sheet is not read through another screen'
+  adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
   sleep 5
   br_capture br-sheet
   echo "-- the sheet: $(br_text br-sheet | head -c 500)"
   m=$(br_find br-sheet 'ابدأ التحميل|Start download')
+  if [ -z "$m" ]; then
+    echo '-- the start control is not on the sheet as it stands; scrolling down once'
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) 400 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture br-sheet-2
+    echo "-- the sheet after the scroll: $(br_text br-sheet-2 | head -c 500)"
+    m=$(br_find br-sheet-2 'ابدأ التحميل|Start download')
+  fi
+  if [ -z "$m" ]; then
+    echo '-- the start control is still not there; scrolling back up once'
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) 400 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture br-sheet-3
+    echo "-- the sheet after scrolling back: $(br_text br-sheet-3 | head -c 500)"
+    m=$(br_find br-sheet-3 'ابدأ التحميل|Start download')
+  fi
   if [ -z "$m" ]; then
     echo '-- FAIL: no start-download control on the sheet, so no download could be started'
     ok=no
