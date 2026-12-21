@@ -983,6 +983,14 @@ run_browser() {
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
 
+  # The emulator's GMS persistent process dies under load and takes every client of its fonts provider
+  # down with it (exit-info reason=12 DEPENDENCY DIED), which kills the app mid-download. The provider
+  # is disabled so the app never binds to it and falls back to the system fonts.
+  echo "-- the GMS fonts provider: $(adb shell pm disable-user --user 0 com.google.android.gms/.fonts.provider.FontsProvider 2>&1 | tr -d '\r' | head -2 | tr '\n' '|')"
+  echo "-- the provider row afterwards: $(adb shell dumpsys package com.google.android.gms 2>/dev/null | tr -d '\r' | grep -A2 'fonts.provider.FontsProvider' | head -4 | tr '\n' '|' | head -c 400)"
+  adb shell am force-stop com.google.android.gms >/dev/null 2>&1 || true
+  sleep 3
+
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 8
   br_capture br-launch
