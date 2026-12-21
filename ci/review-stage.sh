@@ -404,10 +404,10 @@ pr_hold_drag() { # $1 = label, $2 = target x, $3 = target y: hold, move to the s
   pr_b64 "$label-3s" || true
 }
 
-pr_screens() { # $1 = version label: the long-press speed panel first, then every other entry point
-  local label=${1:-player} pkg=app.vd.player perm seen coords x y tx ty ok=0
+pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-press speed panel
+  local label=${1:-player} pkg=app.vd.player perm seen coords tx ty ok=0
 
-  echo "----- player[$label]: the long-press speed panel, then the other ways in -----"
+  echo "----- player[$label]: the bottom row, the overflow, and the long-press panel -----"
   for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
     adb shell pm grant "$pkg" "android.permission.$perm" >/dev/null 2>&1 || true
     seen=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -F "android.permission.$perm: granted=" | head -1)
@@ -415,81 +415,43 @@ pr_screens() { # $1 = version label: the long-press speed panel first, then ever
   done
   pr_fixture video Movies || echo "-- [$label] the video fixture is not on the device"
 
-  echo "-- [$label] the video screen with the bar up"
+  echo "-- [$label] A: the video screen with the bar up, so the bottom row can be read"
   pr_open_clip "$pkg" video
   capture "pr-$label-video"
+  echo "-- [$label] the screen the moment the player came up: $(pr_nodes "pr-$label-video")"
   pr_rows "pr-$label-video"
   pr_title_check "pr-$label-video"
   pr_b64 "pr-$label-video" && ok=1
 
-  echo "-- [$label] A: the picture alone, then a hold on it"
-  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-  sleep 2
-  capture "pr-$label-alone"
-  echo "-- [$label] after one tap the screen is: $(pr_nodes "pr-$label-alone")"
-  pr_hold_capture "pr-$label-hold" 1600
-
-  echo "-- [$label] A2: the same hold, dragging to a speed and letting go"
-  pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-  sleep 2
-  coords=$(pr_coords "pr-$label-hold" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$')
-  if [ -n "$coords" ]; then
-    tx=$(printf '%s' "$coords" | cut -d' ' -f1); ty=$(printf '%s' "$coords" | cut -d' ' -f2)
-    echo "-- [$label] the panel put a speed at $tx,$ty"
-    pr_hold_drag "pr-$label-pick" "$tx" "$ty"
-  else
-    echo "-- [$label] the panel listed no speed in the dump, so the drag goes up from the finger"
-    pr_hold_drag "pr-$label-pick" $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 30 / 100 ))
-  fi
-
-  echo "-- [$label] B: the chip, a long press"
-  coords=$(pr_coords "pr-$label-video" '^1x$')
-  if [ -n "$coords" ]; then
-    x=$(printf '%s' "$coords" | cut -d' ' -f1); y=$(printf '%s' "$coords" | cut -d' ' -f2)
-    echo "-- [$label] the chip is at $x,$y"
-    adb shell input swipe "$x" "$y" "$x" "$y" 900 >/dev/null 2>&1 || true
-    sleep 1
-    pr_shot "pr-$label-1-chiphold"
-    pr_pick_if_listed "pr-$label-1-chiphold" || true
-  fi
-
-  echo "-- [$label] C: the «1.0x» label beside the seek bar"
-  pr_tap_at "pr-$label-video" '^1[.,]0x$' && { sleep 1; pr_shot "pr-$label-2-label"; pr_pick_if_listed "pr-$label-2-label" || true; } || true
-
-  echo "-- [$label] D: the overflow «⋮» at the top right"
+  echo "-- [$label] B: the overflow «⋮» at the top right"
   pr_open_clip "$pkg" video
   adb shell input tap $(( ${W:-1080} * 893 / 1000 )) $(( ${H:-1920} * 42 / 1000 )) >/dev/null 2>&1 || true
   sleep 2
-  pr_shot "pr-$label-3-overflow"
-  if pr_tap pr-3-settings '^(الإعدادات|إعدادات|Settings|التشغيل|Playback|تشغيل)$'; then
-    sleep 2
-    pr_shot "pr-$label-3b-settings"
-    if pr_tap pr-3-speed 'السرعة|سرعة|Speed|سرعة التشغيل'; then
-      sleep 2
-      pr_shot "pr-$label-3c-speed"
-      pr_pick_if_listed "pr-$label-3c-speed" || true
-    fi
-  fi
+  capture "pr-$label-overflow"
+  echo "-- [$label] the menu: $(pr_nodes "pr-$label-overflow")"
+  pr_b64 "pr-$label-overflow" || true
 
-  echo "-- [$label] E: the equaliser circle, then the headphones circle"
+  echo "-- [$label] C: the picture alone, then a hold, shot while the finger is still down"
   pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 111 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
   sleep 2
-  pr_shot "pr-$label-4-equaliser"
-  pr_pick_if_listed "pr-$label-4-equaliser" || true
-  pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 510 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
-  sleep 2
-  pr_shot "pr-$label-4-headphones"
-  pr_pick_if_listed "pr-$label-4-headphones" || true
+  capture "pr-$label-alone"
+  echo "-- [$label] with the bar hidden the screen is: $(pr_nodes "pr-$label-alone")"
+  pr_hold_capture "pr-$label-hold" 1600
 
-  echo "-- [$label] F: paused, then the chip"
+  echo "-- [$label] D: the same hold, dragged to 1.5x and let go"
   pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 535 / 1000 )) $(( ${H:-1920} * 945 / 1000 )) >/dev/null 2>&1 || true
-  sleep 1
-  pr_shot "pr-$label-5-paused"
-  pr_tap_at "pr-$label-5-paused" '^1x$' && { sleep 1; pr_shot "pr-$label-5-paused-chip"; pr_pick_if_listed "pr-$label-5-paused-chip" || true; } || true
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 2
+  # the panel this build draws sits at the top of the picture: 0.25x..4.0x across y about 0.077 of the
+  # screen, and 1.5x is at about 0.496 of the width. Measured from the panel capture, not guessed blind.
+  pr_hold_drag "pr-$label-pick" $(( ${W:-1080} * 496 / 1000 )) $(( ${H:-1920} * 77 / 1000 ))
+
+  echo "-- [$label] E: after the pick, the chip and the label"
+  capture "pr-$label-after"
+  echo "-- [$label] $(pr_nodes "pr-$label-after")"
+  echo "-- [$label] $(pr_speed_panel "pr-$label-after")"
+  pr_b64 "pr-$label-after" || true
 
   echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
   echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
