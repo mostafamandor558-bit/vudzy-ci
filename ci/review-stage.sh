@@ -1025,6 +1025,9 @@ run_tv() {
     echo "-- every labelled node on it: $(inv_sorted tv-gf-title | head -34 | tr '\n' '|' | head -c 1700)"
     echo "-- the part wording: $(br_text tv-gf-title | grep -aoE 'الجزء (الأول|الثاني|الثالث|الاول|الثانى|الثالث)|Part (I|II|III)|١٩٧٢|١٩٧٤|١٩٩٠|1972|1974|1990' | head -10 | tr '\n' '|')"
     echo "-- the name shown: $(br_text tv-gf-title | grep -aoE 'The Godfather' | head -2 | tr '\n' '|')"
+    adb shell input swipe 540 1400 540 700 400 >/dev/null 2>&1 || true; sleep 3
+    br_capture tv-gf-parts2
+    echo "-- after scrolling the parts screen says: $(br_text tv-gf-parts2 | head -c 1600)"
     echo "-- the window on top: $(pr_focus)"
   else
     echo '-- the film is not on the search screen'
@@ -1056,6 +1059,9 @@ run_tv() {
       echo "-- the part words: $(br_text tv-ff-title | grep -aoE 'الجزء [٠-٩]+|الجزء (الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)' | tr '\n' '|' | head -c 700)"
       echo "-- the years in order: $(br_text tv-ff-title | grep -aoE '[٠-٩]{4}|20[0-9]{2}|19[0-9]{2}' | head -16 | tr '\n' '|')"
       echo "-- the mark on the opened film: $(br_text tv-ff-title | grep -aoE 'مفتوح|اللي فتحته|ده اللي|المفتوح|الحالي' | head -4 | tr '\n' '|')"
+      adb shell input swipe 540 1400 540 700 400 >/dev/null 2>&1 || true; sleep 3
+      br_capture tv-ff-parts2
+      echo "-- after scrolling the entry screen says: $(br_text tv-ff-parts2 | head -c 1800)"
     else
       echo '-- no Fast result on the films tab'
     fi
@@ -1129,6 +1135,24 @@ run_tv() {
     echo "-- the last episode text on screen: $(br_text tv-scroll-end | tail -c 400)"
   else
     echo "-- the Grey's Anatomy series is not on the search screen"
+  fi
+
+  echo '----- 4b: Toy Story must return nothing, because every Animation title is filtered at merge time -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home4b >/dev/null 2>&1 || true
+  m=$(br_find tv-home4b 'دوّر على فيلم')
+  if [ -n "$m" ]; then
+    br_tap_xy "$m"; sleep 3
+    adb shell input text 'Toy%sStory' >/dev/null 2>&1 || true; sleep 2
+    adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10
+    br_capture tv-toy-search
+    echo "-- the Toy Story search says: $(br_text tv-toy-search | head -c 1600)"
+    echo "-- the empty wording: $(br_text tv-toy-search | grep -aoE 'مفيش نتايج|مفيش نتيجة|٠ نتيجة|لا توجد نتائج|مفيش حاجة' | head -4 | tr '\n' '|')"
+    echo "-- the result count on screen: $(br_text tv-toy-search | grep -aoE '[٠-٩]+ نتيجة' | head -3 | tr '\n' '|')"
+    echo "-- every labelled node there: $(inv_sorted tv-toy-search | head -20 | tr '\n' '|' | head -c 900)"
+  else
+    echo '-- the search control is not on the home'
   fi
 
   echo '----- 5: an Arabic title and a film with no poster -----'
