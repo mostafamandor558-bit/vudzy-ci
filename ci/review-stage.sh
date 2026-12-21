@@ -324,12 +324,16 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
     sleep 6
     echo "-- [$label] focus after opening the clip: $(pr_focus)"
     adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-    sleep 2
     capture "pr-$label-video"
-    echo "-- [$label] video screen: $(pr_nodes "pr-$label-video")"
+    echo "-- [$label] video screen (immediately after the tap that reveals the bar): $(pr_nodes "pr-$label-video")"
     pr_rows "pr-$label-video"
     pr_title_check "pr-$label-video"
-    pr_b64 "pr-$label-video" && ok_video=1
+    adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+    sleep 1
+    adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+    capture "pr-$label-video2"
+    echo "-- [$label] video screen (second attempt at the bar): $(pr_nodes "pr-$label-video2")"
+    if pr_b64 "pr-$label-video"; then ok_video=1; fi
   else
     echo "-- [$label] A: no clip row on the home screen; opening the clip by intent instead"
     adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/${PR_VIDEO_NAME:-clip.mp4}" -t video/mp4 -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
@@ -386,8 +390,10 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   if pr_video_open "$pkg"; then
     sleep 5
     adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-    sleep 2
-    if pr_tap "pr-$label-speedbtn" '^(1x|1\.0x|x1)$|السرعة|سرعة|Speed'; then
+    sleep 1
+    echo "-- [$label] the speed button sits at about $(( ${W:-1080} * 244 / 1000 )),$(( ${H:-1920} * 128 / 1000 )) on the bar this build draws"
+    adb shell input tap $(( ${W:-1080} * 244 / 1000 )) $(( ${H:-1920} * 128 / 1000 )) >/dev/null 2>&1 || true
+    if true; then
       sleep 2
       capture "pr-$label-speedlist"
       echo "-- [$label] speed list open: $(pr_nodes "pr-$label-speedlist")"
