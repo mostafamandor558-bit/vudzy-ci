@@ -240,7 +240,9 @@ print('SPEED: values on screen %s, labels %s -> the list is %s' % (vals or 'none
 PYS
 }
 
-player_review() { # $1 = version label; the app is already in the foreground on its first screen
+pr_screens() { # $1 = version label: the screenshots. Named apart from player_review on purpose:
+              # the probe defines its own player_review further down and would otherwise win.
+              # The app is already in the foreground on its first screen.
   local label=${1:-player} pkg=app.vd.player i focus perm seen ok_video=0 ok_music=0 ok_speedlist=0 ok_speedafter=0 ok_bright=0 cx cy
   echo "----- player[$label]: the two screens the owner asked to see -----"
 
@@ -612,5 +614,5 @@ run_review() {
   fi
   echo '-- the device is running exactly the build the manifest names'
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
-  player_review player
+  pr_screens player
 }
