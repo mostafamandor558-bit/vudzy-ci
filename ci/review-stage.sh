@@ -738,34 +738,17 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
   echo "player=$player download=$dl server=$srv countdown=$wait"
 }
 
-BR_FILE=${BR_FILE:-https://proof.ovh.net/files/100Mb.dat}
+BR_FILE=${BR_FILE:-https://proof.ovh.net/files/1Mb.dat}
 
-br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downloads row, wherever it is
-  local i m lbl=$1
-  dump_fresh "$lbl-home" >/dev/null 2>&1 || true
-  m=$(br_find "$lbl-home" 'القائمة|المزيد|Menu')
-  if [ -z "$m" ]; then echo "-- [$lbl] no menu control on this screen: $(br_text "$lbl-home" | head -c 400)"; return 1; fi
-  echo "-- [$lbl] the menu control: $m"
-  br_tap_xy "$m"
-  sleep 3
-  br_capture "$lbl-menu-0"
-  echo "-- [$lbl] the sheet at rest: $(br_text "$lbl-menu-0" | head -c 500)"
-  for i in 0 1 2 3 4; do
-    if [ "$i" -gt 0 ]; then
-      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
-      sleep 2
-      br_capture "$lbl-menu-$i"
-    fi
-    m=$(br_find "$lbl-menu-$i" 'التحميلات|التنزيلات|Downloads')
-    if [ -n "$m" ]; then echo "-- [$lbl] the downloads row at scroll $i: $m"; br_tap_xy "$m"; sleep 3; return 0; fi
-  done
-  echo "-- [$lbl] the downloads row never came on screen"
-  return 1
+br_fatal() { # $1 = note: the whole AndroidRuntime block, so the crash has a cause
+  echo "-- fatal[$1] process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r' || echo '<none>')"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- fatal[$1] end"
 }
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser vc37: a download in flight, and the downloads row while it runs ====='
+  echo '===== browser vc37: what happens after the download notification prompt is allowed ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -802,60 +785,54 @@ run_browser() {
   echo '-- the device is running exactly the build the manifest names'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
+  br_perms 'before first run'
 
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 8
   br_capture br-launch
   br_dialogs br-launch-dialog
+  echo "-- the app on launch: $(br_text br-launch | head -c 500)"
   br_crash 'launch' || ok=no
 
-  echo '----- the download link -----'
+  echo '----- the download -----'
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
   sleep 5
   br_capture br-sheet
-  echo "-- the sheet: $(br_text br-sheet | head -c 900)"
-  br_crash 'sheet' || ok=no
+  echo "-- the sheet: $(br_text br-sheet | head -c 700)"
   m=$(br_find br-sheet 'ابدأ التحميل|Start download')
-  if [ -z "$m" ]; then m=$(br_find br-sheet 'تحميل|تنزيل|Download'); fi
   if [ -n "$m" ]; then
     echo "-- starting it: $m"
     br_tap_xy "$m"
     sleep 3
-    br_capture br-started
-    echo "-- right after starting: $(br_text br-started | head -c 700)"
-    br_crash 'started' || ok=no
-    m=$(br_find br-started 'Allow|السماح')
-    if [ -n "$m" ]; then echo "-- the notification prompt: $m"; br_tap_xy "$m"; sleep 2; br_capture br-started-2; fi
+    br_capture br-after-start
+    echo "-- right after starting: $(br_text br-after-start | head -c 500)"
+    echo "-- the process right after starting: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    m=$(br_find br-after-start 'Allow|السماح')
+    if [ -n "$m" ]; then
+      echo "-- the notification prompt is up; allowing it: $m"
+      br_tap_xy "$m"
+      sleep 2
+      br_capture br-after-allow
+      echo "-- right after allowing: $(br_text br-after-allow | head -c 500)"
+      echo "-- the process right after allowing: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+      br_fatal 'after-allow'
+      sleep 6
+      br_capture br-after-allow-6s
+      echo "-- six seconds after allowing, the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+      br_fatal 'after-allow-6s'
+    else
+      echo '-- no notification prompt appeared'
+    fi
   else
     echo '-- FAIL: no start-download control on the sheet'
     ok=no
   fi
-  echo "-- downloads on disk while it runs: $(adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ' ')"
-
-  echo '----- the downloads screen while it runs -----'
-  adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 6
-  br_dialogs br-home-dialog
-  if br_open_downloads br-dl3; then
-    br_capture br-downloads-row
-    echo "-- the downloads screen: $(br_text br-downloads-row | head -c 1200)"
-    br_crash 'downloads-row' || ok=no
-    sleep 5
-    br_capture br-downloads-row-2
-    echo "-- five seconds later: $(br_text br-downloads-row-2 | head -c 1200)"
-    br_crash 'downloads-row-2' || ok=no
-  fi
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
-  echo "-- files on disk at the end: $(adb shell find /sdcard/Download -type f -exec ls -l {} \; 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ';')"
-  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
-  echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-  if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT vc37: the link sheet started a 100MB download and the downloads screen rendered its row with no fatal line'
-  else
-    echo '-- VERDICT vc37: NOT MEASURED in part (see the lines above)'
-  fi
+  echo "-- files in the app download dir: $(adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ' ')"
+  echo "-- notifications permission: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS: granted')"
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  echo '-- browser review finished'
   return 0
 }
