@@ -312,6 +312,34 @@ print('SPEED: values on screen %s, labels %s -> the list is %s' % (vals or 'none
 PYS
 }
 
+pr_tap_at() { # $1 = an existing dump label, $2 = regex: taps it without dumping again
+  local label=$1 re=$2 xy
+  xy=$(python3 - "${OUT:-/tmp/ci}/ui/$label.xml" "$re" <<'PYA'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+pat = re.compile(sys.argv[2], re.I)
+for n in root.iter('node'):
+    hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not pat.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d|%d|%s' % ((x1 + x2) // 2, (y1 + y2) // 2, hay[:40]))
+    break
+PYA
+)
+  if [ -z "$xy" ]; then echo "-- [$label] nothing in that dump matched /$re/"; return 1; fi
+  echo "-- [$label] tap ($(printf '%s' "$xy" | cut -d'|' -f1),$(printf '%s' "$xy" | cut -d'|' -f2)) «$(printf '%s' "$xy" | cut -d'|' -f3-)»"
+  adb shell input tap "$(printf '%s' "$xy" | cut -d'|' -f1)" "$(printf '%s' "$xy" | cut -d'|' -f2)" >/dev/null 2>&1 || true
+  sleep 1
+}
+
 pr_screens() { # $1 = version label: the control bar, the speed chip, the list, and the long-press hold
   local label=${1:-player} pkg=app.vd.player perm seen ok_video=0 ok_list=0 ok_after1=0 ok_after3=0 ok_hold=0
 
@@ -332,13 +360,14 @@ pr_screens() { # $1 = version label: the control bar, the speed chip, the list, 
   pr_b64 "pr-$label-video" && ok_video=1
 
   echo "-- [$label] B: the «1X» chip"
-  if pr_tap pr-chip '^1[.,]0?x$|^1X$|^1x$'; then
+  if pr_tap_at "pr-$label-video" '^1[.,]0?x$|^1X$|^1x$'; then
     sleep 1
     capture "pr-$label-list"
     echo "-- [$label] one second after the chip: $(pr_speed_panel "pr-$label-list")"
     echo "-- [$label] what is on screen: $(pr_nodes "pr-$label-list")"
     pr_b64 "pr-$label-list" && ok_list=1
-    if pr_tap pr-pick '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$'; then
+    if pr_tap_at "pr-$label-list" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$' \
+       || { echo "-- [$label] the list could not be read, so the tap goes to the row under the chip"; adb shell input tap $(( ${W:-1080} * 35 / 100 )) $(( ${H:-1920} * 21 / 100 )) >/dev/null 2>&1 || true; sleep 1; true; }; then
       sleep 1
       capture "pr-$label-after1"
       echo "-- [$label] about one second after picking a speed: $(pr_speed_panel "pr-$label-after1")"
