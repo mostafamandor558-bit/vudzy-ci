@@ -86,6 +86,18 @@ PYT
   sleep 2
 }
 
+pr_anr() { # the emulator's own "isn't responding" dialog, which steals taps from the app
+  local i
+  for i in 1 2 3; do
+    if pr_tap pr-anr '^Wait$|^انتظار$'; then
+      echo '-- the system app-not-responding dialog was put on wait'
+      sleep 2
+    else
+      return 0
+    fi
+  done
+}
+
 pr_welcome() { # taps the app's first-run «موافق» if it is on screen
   if pr_tap pr-welcome '^(موافق|أوافق|حسنًا|حسنا|تم|ابدأ|تخطي|Got it|OK|Allow|السماح)$'; then
     sleep 3
@@ -197,7 +209,9 @@ pr_open_clip() { # $1 = package, $2 = video|audio: opens the seeded file in the 
   sleep 1
   adb shell am start -W -a android.intent.action.VIEW -d "file://$path" -t "$type" -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
   sleep 3
+  pr_anr || true
   pr_immersive || true
+  pr_anr || true
   echo "-- the window after opening $kind: $(pr_focus)"
 }
 
@@ -369,9 +383,9 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   echo "-- [$label] C: the speed list"
   if pr_video_open "$pkg"; then
     sleep 1
-    echo "-- [$label] the speed button sits at about $(( ${W:-1080} * 244 / 1000 )),$(( ${H:-1920} * 128 / 1000 )) on the bar this build draws"
-    adb shell input tap $(( ${W:-1080} * 244 / 1000 )) $(( ${H:-1920} * 128 / 1000 )) >/dev/null 2>&1 || true
-    if true; then
+    pr_anr || true
+    if pr_tap pr-speedbtn '^1[.,]0x$|^1x$|^1X$'; then
+      :
       sleep 2
       capture "pr-$label-speedlist"
       echo "-- [$label] speed list open: $(pr_nodes "pr-$label-speedlist")"
