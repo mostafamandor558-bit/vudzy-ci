@@ -905,6 +905,25 @@ br_row_watch() { # $1 = url: start a download and watch the row closely, so live
     case "$sz" in *500000*) got=yes ;; esac
   done
   echo "-- [row] the media store after the watch: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  echo '----- the filter poke: one letter typed into the filter and deleted, which calls submit() straight on the adapter -----'
+  m=$(br_find "row-25" 'فلتر بالاسم|Filter')
+  if [ -z "$m" ]; then
+    echo '-- the filter field is not on screen, so the poke could not be made'
+  else
+    echo "-- the filter field: $m"
+    br_tap_xy "$m"
+    sleep 2
+    adb shell input text "a" >/dev/null 2>&1 || true
+    sleep 3
+    br_capture row-filter-a
+    echo "-- the row with one letter in the filter: $(br_text row-filter-a | head -c 700)"
+    adb shell input keyevent 67 >/dev/null 2>&1 || true
+    sleep 3
+    br_capture row-filter-clear
+    echo "-- the row after the letter was deleted: $(br_text row-filter-clear | head -c 700)"
+    echo "-- the window after the poke: $(pr_focus)"
+    echo "-- the media store after the poke: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  fi
   echo "-- [row] the app's own lines from the live log: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -25 | tr '\n' '|' | head -c 1600)"
 }
 
