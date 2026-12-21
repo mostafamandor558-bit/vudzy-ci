@@ -1044,37 +1044,57 @@ run_tv() {
     echo '-- the film is not on the search screen'
   fi
 
-  echo '----- 2b: Fast & Furious opens on ONE entry holding all twelve parts, in release order -----'
+  echo '----- 2b: batman: no animated title, oldest first, and the collection opens as ONE entry with seven parts -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
   dump_fresh tv-home2b >/dev/null 2>&1 || true
   m=$(br_find tv-home2b 'دوّر على فيلم')
   if [ -n "$m" ]; then
     br_tap_xy "$m"; sleep 3
-    adb shell input text 'Fast%s&%sFurious' >/dev/null 2>&1 || true; sleep 2
-    adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10
-    br_capture tv-ff-search
-    echo "-- the Fast & Furious search says: $(br_text tv-ff-search | head -c 1800)"
-    echo "-- how many separate results carry the name: $(br_text tv-ff-search | grep -aoE 'Fast' | wc -l)"
-    m=$(br_find tv-ff-search 'أفلام')
-    if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 6; fi
-    br_capture tv-ff-films
-    echo "-- the films tab says: $(br_text tv-ff-films | head -c 1600)"
-    m=$(br_find tv-ff-films 'Fast')
+    adb shell input text 'batman' >/dev/null 2>&1 || true; sleep 2
+    adb logcat -c >/dev/null 2>&1 || true
+    t0=$(date +%s%N); t1=""; t2=""
+    adb shell input keyevent 66 >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 20 ]; do
+      i=$((i+1)); sleep 1
+      dump_fresh tv-bat-timed >/dev/null 2>&1 || true
+      case "$(br_text tv-bat-timed)" in *فيلم*|*مسلسل*) t1=$(date +%s%N); break ;; esac
+    done
+    i=0
+    while [ "$i" -lt 20 ]; do
+      i=$((i+1)); sleep 1
+      dump_fresh tv-bat-timed2 >/dev/null 2>&1 || true
+      case "$(br_text tv-bat-timed2)" in *نتيجة*) t2=$(date +%s%N); break ;; esac
+    done
+    [ -z "$t2" ] && t2=$(date +%s%N)
+    echo "-- TIMED batman: first row $(( (${t1:-$t2} - t0) / 1000000 )) ms, full list with its count $(( (t2 - t0) / 1000000 )) ms, polled once a second so both are good to about a second"
+    echo "-- the app's own lines while the search ran: $(adb logcat -d -v time 2>/dev/null | tr -d '\r' | grep -a "$pkg" | tail -30 | tr '\n' '|' | head -c 2200)"
+    br_capture tv-bat-search
+    echo "-- the batman search says: $(br_text tv-bat-search | head -c 2400)"
+    echo "-- every labelled node there: $(inv_sorted tv-bat-search | head -34 | tr '\n' '|' | head -c 1700)"
+    echo "-- any animation wording in the list: $(br_text tv-bat-search | grep -aoE 'رسوم متحركة|أنيميشن|Animation|كرتون|animated' | head -6 | tr '\n' '|')"
+    echo "-- the years in the order they are drawn: $(br_text tv-bat-search | grep -aoE '[٠-٩]{4}|19[0-9]{2}|20[0-9]{2}' | head -14 | tr '\n' ' ')"
+    m=$(br_find tv-bat-search 'أفلام')
+    if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 6; br_capture tv-bat-films; echo "-- the films tab says: $(br_text tv-bat-films | head -c 1800)"; echo "-- the years on the films tab: $(br_text tv-bat-films | grep -aoE '[٠-٩]{4}|19[0-9]{2}|20[0-9]{2}' | head -14 | tr '\n' ' ')"; fi
+    m=$(br_find tv-bat-films 'Batman')
+    [ -z "$m" ] && m=$(br_find tv-bat-search 'Batman')
     if [ -n "$m" ]; then
-      echo "-- opening the entry: $m"; br_tap_xy "$m"; sleep 9
-      br_capture tv-ff-title
-      echo "-- the entry screen says: $(br_text tv-ff-title | head -c 2400)"
-      echo "-- every labelled node on it: $(inv_sorted tv-ff-title | head -40 | tr '\n' '|' | head -c 1900)"
-      echo "-- how many part rows the screen lists: $(br_text tv-ff-title | grep -aoE 'الجزء [٠-٩]+|الجزء (الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)' | wc -l)"
-      echo "-- the part words: $(br_text tv-ff-title | grep -aoE 'الجزء [٠-٩]+|الجزء (الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)' | tr '\n' '|' | head -c 700)"
-      echo "-- the years in order: $(br_text tv-ff-title | grep -aoE '[٠-٩]{4}|20[0-9]{2}|19[0-9]{2}' | head -16 | tr '\n' '|')"
-      echo "-- the mark on the opened film: $(br_text tv-ff-title | grep -aoE 'مفتوح|اللي فتحته|ده اللي|المفتوح|الحالي' | head -4 | tr '\n' '|')"
+      echo "-- opening the entry: $m"; br_tap_xy "$m"; sleep 10
+      br_capture tv-bat-title
+      echo "-- the entry screen says: $(br_text tv-bat-title | head -c 2600)"
+      echo "-- every labelled node on it: $(inv_sorted tv-bat-title | head -44 | tr '\n' '|' | head -c 2000)"
+      echo "-- how many part rows the screen lists: $(br_text tv-bat-title | grep -aoE 'الجزء [٠-٩]+' | wc -l) part labels: $(br_text tv-bat-title | grep -aoE 'الجزء [٠-٩]+' | tr '\n' ' ' | head -c 400)"
+      echo "-- the years in order on it: $(br_text tv-bat-title | grep -aoE '[٠-٩]{4}|19[0-9]{2}|20[0-9]{2}' | head -16 | tr '\n' ' ')"
+      echo "-- the mark on the opened film: $(br_text tv-bat-title | grep -aoE 'مفتوح|اللي فتحته|ده اللي|المفتوح|الحالي' | head -4 | tr '\n' '|')"
       adb shell input swipe 540 1400 540 700 400 >/dev/null 2>&1 || true; sleep 3
-      br_capture tv-ff-parts2
-      echo "-- after scrolling the entry screen says: $(br_text tv-ff-parts2 | head -c 1800)"
+      br_capture tv-bat-parts2
+      echo "-- after scrolling the entry screen says: $(br_text tv-bat-parts2 | head -c 2000)"
+      adb shell input swipe 540 1400 540 700 400 >/dev/null 2>&1 || true; sleep 3
+      br_capture tv-bat-parts3
+      echo "-- after a second scroll it says: $(br_text tv-bat-parts3 | head -c 2000)"
     else
-      echo '-- no Fast result on the films tab'
+      echo '-- no Batman entry on the search screen'
     fi
   else
     echo '-- the search control is not on the home'
