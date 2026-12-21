@@ -543,6 +543,59 @@ run_inventory() {
     echo "-- [$a] tappable: $(br_live "inv-act-$i")"
   done
 
+  echo '----- the owner-named screens, in his order -----'
+  echo '-- A: the ENABLE flow with Accessibility off'
+  adb shell settings put secure enabled_accessibility_services null >/dev/null 2>&1 || true
+  adb shell settings put secure accessibility_enabled 0 >/dev/null 2>&1 || true
+  sleep 2
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture inv-a11y-off
+  echo "-- with accessibility off the screen says: $(br_text inv-a11y-off | head -c 1400)"
+  echo "-- tappable there: $(br_live inv-a11y-off | head -c 800)"
+  m=$(br_find inv-a11y-off 'OK|موافق')
+  if [ -n "$m" ]; then echo "-- the OK on the enable dialog: $m"; br_tap_xy "$m"; sleep 5; br_capture inv-a11y-off-after; echo "-- after OK: $(br_text inv-a11y-off-after | head -c 900)"; echo "-- tappable after OK: $(br_live inv-a11y-off-after | head -c 700)"; fi
+
+  echo '-- B: with the service enabled, the home screen and any version label'
+  for a in $svc; do
+    adb shell settings put secure enabled_accessibility_services "$a" >/dev/null 2>&1 || true
+    adb shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+    break
+  done
+  sleep 3
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 9
+  br_capture inv-b-home
+  br_dialogs inv-b-home-dialog
+  echo "-- the home with the service on: $(br_text inv-b-home | head -c 1600)"
+  echo "-- tappable on it: $(br_live inv-b-home | head -c 1200)"
+  echo "-- any version label on it: $(br_text inv-b-home | grep -aoE 'v[0-9]+[.][0-9]+[A-Za-z0-9.]*|[0-9]+[.][0-9]+[.][0-9]+' | head -3 | tr '\n' '|')"
+
+  echo '-- C: each control on the home, in order, one relaunch each'
+  i=0
+  for m in $(br_live inv-b-home | tr ';' '\n' | head -8); do
+    i=$((i+1))
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 2
+    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+    sleep 7
+    br_capture "inv-c$i-before"
+    lbl=$(br_live "inv-c$i-before" | tr ';' '\n' | sed -n "${i}p")
+    echo "-- home control $i is: $lbl"
+    case "$lbl" in *@*) br_tap_xy "$lbl" ;; esac
+    sleep 5
+    br_capture "inv-c$i-after"
+    br_dialogs "inv-c$i-after-dialog"
+    echo "-- after control $i the window is: $(pr_focus)"
+    echo "-- after control $i the screen says: $(br_text "inv-c$i-after" | head -c 1400)"
+    echo "-- tappable after control $i: $(br_live "inv-c$i-after" | head -c 1000)"
+    echo "-- settings words on that screen: $(br_text "inv-c$i-after" | grep -aoE 'anti[- ]?detect|Anti|random|Random|عشوائي|interval|Interval|الفاصل|ms|millisecond|مللي' | head -6 | tr '\n' '|')"
+  done
+
   echo '----- the main screen, one button at a time: what each button does -----'
   m=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]*MainActivity" | head -1)
   if [ -z "$m" ]; then
