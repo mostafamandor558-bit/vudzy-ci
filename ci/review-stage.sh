@@ -846,9 +846,10 @@ run_browser() {
   vc=$(printf '%s' "$line" | cut -d'|' -f5)
   apk="$dir/browser.apk"
   case "$url" in
-    local:xz)
-      echo "APK: reassembled from ci/vc43.xz.part* (the unpublished build, kept inside this private repository)"
-      cat ci/vc43.xz.part00 ci/vc43.xz.part01 ci/vc43.xz.part02 ci/vc43.xz.part03 > "$dir/browser.xz" \
+    local:xz:*)
+      local pre="${url#local:xz:}"
+      echo "APK: reassembled from $pre.part* (the unpublished build, kept inside this private repository)"
+      cat "$pre".part* > "$dir/browser.xz" \
         || { echo '-- FAIL: the parts could not be joined'; return 1; }
       echo "-- the xz: $(stat -c %s "$dir/browser.xz") bytes sha256=$(sha256sum "$dir/browser.xz" | cut -d' ' -f1)"
       xz -dc "$dir/browser.xz" > "$apk" || { echo '-- FAIL: the xz would not decompress'; return 1; }
