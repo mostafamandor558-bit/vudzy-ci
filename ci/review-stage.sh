@@ -462,6 +462,169 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
   return 0
 }
 
+inv_sorted() { # $1 = dump label: every labelled node, top to bottom then left to right, with its state
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYI'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+rows = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    if x2 - x1 < 6 or y2 - y1 < 6:
+        continue
+    rows.append((y1 // 60, x1, '%d,%d %s%s [%s c=%s sel=%s chk=%s]' % (
+        x1, y1, t[:26], ('/' + d[:22]) if d else '', n.get('class', '').split('.')[-1],
+        n.get('clickable'), n.get('selected'), n.get('checked'))))
+rows.sort()
+for r in rows:
+    print(r[2])
+PYI
+}
+
+inv_edits() { # $1 = dump label: the editable fields, with the value each one holds
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYE'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+for n in root.iter('node'):
+    if 'EditText' not in (n.get('class') or ''):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d,%d value=%r hint=%r' % ((x1 + x2) // 2, (y1 + y2) // 2,
+          (n.get('text') or '')[:24], (n.get('content-desc') or '')[:20]))
+PYE
+}
+
+inv_type() { # $1 = "x,y value=..." from inv_edits, $2 = the text to type: clear the field, then type
+  local f=$1 x y
+  case "$f" in *,*) ;; *) echo '-- no field to type into'; return 0 ;; esac
+  x=${f%%,*}; y=$(printf '%s' "$f" | sed -n 's/^[0-9]*,\([0-9]*\) .*/\1/p')
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true; sleep 2
+  adb shell input keyevent KEYCODE_MOVE_END >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6; do adb shell input keyevent KEYCODE_DEL >/dev/null 2>&1 || true; done
+  adb shell input text "$2" >/dev/null 2>&1 || true; sleep 2
+  echo "-- typed $2 into the field at $x,$y"
+}
+
+inv_tab() { # $1 = tab label, $2 = dump label: relaunch, then open that tab
+  adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 7
+  dump_fresh "$2" >/dev/null 2>&1 || true
+  local m; m=$(br_find "$2" "$1")
+  if [ -n "$m" ]; then echo "-- the $1 tab: $m"; br_tap_xy "$m"; sleep 4; else echo "-- the $1 tab is not on this screen"; fi
+}
+
+inv_addendum() { # the owner's addendum: bar order in both modes, the loop icon, the interval, stop/pause, export
+  local pkg=$1 tb m i lbl f fld
+  echo '----- the owner addendum -----'
+  for tb in Single Multi; do
+    echo "-- [$tb] the screen, every labelled node top to bottom then left to right"
+    inv_tab "$tb" "inv-x-pre-$tb"
+    br_capture "inv-x-$tb"
+    echo "-- [$tb] text: $(br_text "inv-x-$tb" | tr -s ' \n' ' ' | head -c 900)"
+    echo "-- [$tb] nodes: $(inv_sorted "inv-x-$tb" | head -34 | tr '\n' '|' | head -c 1400)"
+    echo "-- [$tb] fields: $(inv_edits "inv-x-$tb" | tr '\n' '|')"
+    i=0
+    for lbl in $(br_live "inv-x-$tb" | tr ';' '\n' | sed 's/^ *//' | grep '@' | head -8); do
+      i=$((i+1))
+      echo "-- [$tb] icon $i in the bar is: $lbl"
+      inv_tab "$tb" "inv-x-$tb-b$i"
+      br_tap_xy "$lbl"; sleep 4
+      br_capture "inv-x-$tb-b$i-after"
+      echo "-- [$tb] after icon $i the window is: $(pr_focus)"
+      echo "-- [$tb] after icon $i the screen says: $(br_text "inv-x-$tb-b$i-after" | tr -s ' \n' ' ' | head -c 700)"
+      echo "-- [$tb] after icon $i the nodes are: $(inv_sorted "inv-x-$tb-b$i-after" | head -24 | tr '\n' '|' | head -c 1100)"
+    done
+  done
+
+  echo '-- X2: does the interval field take milliseconds'
+  inv_tab Single inv-x-int
+  br_capture inv-x-int
+  fld=$(inv_edits inv-x-int | head -1)
+  echo "-- the first field before typing: ${fld:-none}"
+  if [ -n "$fld" ]; then
+    inv_type "$fld" 300
+    br_capture inv-x-int-typed
+    echo "-- the field after typing 300: $(inv_edits inv-x-int-typed | head -2 | tr '\n' '|')"
+    echo "-- the screen after typing 300: $(br_text inv-x-int-typed | tr -s ' \n' ' ' | head -c 600)"
+  fi
+
+  echo '-- X3: the interval in action, 500 ms, every action timestamped'
+  inv_tab Single inv-x-t500
+  fld=$(inv_edits inv-x-t500 | head -1)
+  [ -n "$fld" ] && inv_type "$fld" 500
+  adb logcat -c >/dev/null 2>&1 || true
+  m=$(br_find inv-x-t500 'Start|START|ابدأ|تشغيل|Play|▶')
+  if [ -z "$m" ]; then m=$(br_live inv-x-t500 | tr ';' '\n' | sed 's/^ *//' | grep '@' | tail -1); fi
+  echo "-- the start control: ${m:-none}"
+  [ -n "$m" ] && br_tap_xy "$m"
+  i=0
+  while [ "$i" -lt 10 ]; do
+    i=$((i+1)); sleep 1
+    dump_fresh "inv-x-live$i" >/dev/null 2>&1 || true
+    echo "-- sample $i at $(date +%H:%M:%S): $(br_text "inv-x-live$i" | tr -s ' \n' ' ' | head -c 320)"
+  done
+  echo '-- X3b: what the app logged while the loop ran, with timestamps'
+  adb logcat -d -v time 2>/dev/null | tr -d '\r' | grep -a "$pkg" | tail -40
+
+  echo '-- X4: stop, then start again, resume or restart'
+  dump_fresh inv-x-stop >/dev/null 2>&1 || true
+  br_capture inv-x-stop
+  m=$(br_find inv-x-stop 'Stop|STOP|إيقاف|قف|Pause|إيقاف مؤقت|⏸')
+  echo "-- the stop control: ${m:-none}"
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
+  br_capture inv-x-stopped
+  echo "-- after stop the screen says: $(br_text inv-x-stopped | tr -s ' \n' ' ' | head -c 500)"
+  m=$(br_find inv-x-stopped 'Start|ابدأ|تشغيل|Resume|استئناف|▶')
+  echo "-- the start again control: ${m:-none}"
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
+  for i in 1 2 3; do
+    dump_fresh "inv-x-res$i" >/dev/null 2>&1 || true
+    echo "-- after starting again, sample $i at $(date +%H:%M:%S): $(br_text "inv-x-res$i" | tr -s ' \n' ' ' | head -c 320)"
+  done
+  m=$(br_find "inv-x-res3" 'Stop|إيقاف|قف|Pause')
+  [ -n "$m" ] && br_tap_xy "$m"
+
+  echo '-- X5: export one script, and the file it wrote'
+  inv_tab Single inv-x-exp
+  m=$(br_find inv-x-exp 'Export|EXPORT|تصدير|Share|مشاركة|Save|حفظ')
+  echo "-- the export control: ${m:-none}"
+  if [ -n "$m" ]; then
+    br_tap_xy "$m"; sleep 4
+    br_capture inv-x-exp-after
+    echo "-- after export the screen says: $(br_text inv-x-exp-after | tr -s ' \n' ' ' | head -c 700)"
+    echo "-- tappable after export: $(br_live inv-x-exp-after)"
+  fi
+  echo '-- the files the app wrote, newest first'
+  adb shell "ls -lt /sdcard/Android/data/$pkg/files /sdcard/Android/data/$pkg/cache /sdcard/Download /sdcard/Documents 2>/dev/null | head -30" | tr -d '\r'
+  echo '-- every file under the app folders from the last ten minutes, pulled into the artifact'
+  adb shell "find /sdcard/Android/data/$pkg /sdcard/Download /sdcard/Documents -type f -mmin -10 2>/dev/null | head -20" | tr -d '\r' | while read -r f; do
+    [ -z "$f" ] && continue
+    echo "   $f ($(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r') bytes)"
+    if adb pull "$f" "${OUT:-/tmp/ci}/shots/exported-$(basename "$f")" >/dev/null 2>&1; then
+      echo "   pulled into the artifact as exported-$(basename "$f")"
+    fi
+    echo "   first lines: $(adb shell head -c 400 "$f" 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+  done
+  echo '-- VERDICT addendum: the bar order, the loop icon, the interval, stop/pause and the export are above'
+  return 0
+}
+
 # ---- app inventory --------------------------------------------------------
 # A build that is not ours: install it, list every screen it declares, open each one and photograph it,
 # then press each button on its main screen one at a time and record where each lands.
@@ -630,6 +793,7 @@ run_inventory() {
   fi
   echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  inv_addendum "$pkg"
   echo '-- VERDICT inventory: screens and buttons listed above, one screenshot per screen'
   return 0
 }
