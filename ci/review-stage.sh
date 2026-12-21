@@ -1120,9 +1120,20 @@ run_tv() {
   echo "-- the Grey's Anatomy search says: $(br_text tv-grey-search | head -c 1200)"
   m=$(br_find tv-grey-search "Grey")
   if [ -n "$m" ]; then
-    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 9
+    echo "-- opening the series: $m"
+    t0=$(date +%s%N)
+    br_tap_xy "$m"
+    i=0
+    while [ "$i" -lt 30 ]; do
+      i=$((i+1)); sleep 1
+      dump_fresh tv-grey-timed >/dev/null 2>&1 || true
+      case "$(br_text tv-grey-timed)" in *الموسم*|*مواسم*) break ;; esac
+    done
+    t1=$(date +%s%N)
+    echo "-- TIMED: the Grey's Anatomy title screen painted in $(( (t1 - t0) / 1000000 )) ms after the tap, polled once a second so the number is good to about a second"
     br_capture tv-grey-title
-    echo "-- the Grey's screen says: $(br_text tv-grey-title | head -c 1600)"
+    echo "-- the Grey's screen says: $(br_text tv-grey-title | head -c 1800)"
+    echo "-- the season chips on it: $(br_text tv-grey-title | grep -aoE 'م [٠-٩]+' | wc -l) chips: $(br_text tv-grey-title | grep -aoE 'م [٠-٩]+' | tr '\n' ' ' | head -c 400)"
     m=$(br_find tv-grey-title 'الموسم ٢')
     [ -z "$m" ] && m=$(br_find tv-grey-title 'م ٢')
     if [ -n "$m" ]; then
