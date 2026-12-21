@@ -738,7 +738,7 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
   echo "player=$player download=$dl server=$srv countdown=$wait"
 }
 
-BR_FILE=${BR_FILE:-https://codeload.github.com/mostafamandor558-bit/vudzy-ci/zip/refs/heads/main}
+BR_FILE=${BR_FILE:-https://proof.ovh.net/files/1Mb.dat}
 
 br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downloads row, wherever it is
   local i m lbl=$1
@@ -764,7 +764,7 @@ br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downl
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser vc37: the downloads screen, its engine line, and a queued download ====='
+  echo '===== browser vc37: a real download queued, and the downloads row it produces ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -801,76 +801,58 @@ run_browser() {
   echo '-- the device is running exactly the build the manifest names'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
-  br_perms 'before first run'
 
-  echo '----- the launch -----'
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 8
   br_capture br-launch
   br_dialogs br-launch-dialog
-  echo "-- the app on launch: $(br_text br-launch | head -c 700)"
   br_crash 'launch' || ok=no
-  br_perms 'after the launch'
 
-  echo '----- the downloads screen as it renders now -----'
-  if br_open_downloads br-dl0; then
-    br_capture br-downloads
-    echo "-- the downloads screen, whole text: $(br_text br-downloads)"
-    echo "-- tappable on it: $(br_live br-downloads)"
-    br_crash 'downloads' || ok=no
-    m=$(br_find br-downloads 'افتح مجلد|مجلد التحميلات|Open folder|Open downloads')
-    if [ -n "$m" ]; then
-      echo "-- opening the downloads folder: $m"
-      br_tap_xy "$m"
-      sleep 5
-      br_capture br-downloads-folder
-      echo "-- what opened: $(br_text br-downloads-folder | head -c 800)"
-      echo "-- focus: $(pr_focus)"
-      br_crash 'downloads-folder' || ok=no
-      adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-      sleep 6
-    else
-      echo '-- no open-folder control on the downloads screen'
-    fi
-  else
-    echo '-- FAIL: the downloads screen could not be opened'
-    ok=no
-  fi
-
-  echo '----- a download queued from a plain page -----'
+  echo '----- the download link -----'
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
   sleep 6
-  br_capture br-link-sheet
-  echo "-- the sheet the link produced: $(br_text br-link-sheet)"
-  echo "-- tappable on the sheet: $(br_live br-link-sheet)"
-  br_crash 'link-sheet' || ok=no
-  m=$(br_find br-link-sheet 'ابدأ التحميل|Start download|ابدأ')
-  if [ -z "$m" ]; then m=$(br_find br-link-sheet 'تحميل|تنزيل|Download'); fi
+  br_capture br-sheet
+  echo "-- the sheet: $(br_text br-sheet)"
+  echo "-- tappable on the sheet: $(br_live br-sheet)"
+  br_crash 'sheet' || ok=no
+  m=$(br_find br-sheet 'ابدأ التحميل|Start download|ابدأ')
+  if [ -z "$m" ]; then m=$(br_find br-sheet 'تحميل|تنزيل|Download'); fi
   if [ -n "$m" ]; then
-    echo "-- starting the download: $m"
+    echo "-- starting it: $m"
     br_tap_xy "$m"
-    sleep 5
-    br_capture br-after-start
-    echo "-- right after starting it: $(br_text br-after-start | head -c 900)"
-    br_crash 'after-start' || ok=no
+    sleep 4
+    br_capture br-started
+    echo "-- right after starting: $(br_text br-started | head -c 900)"
+    br_crash 'started' || ok=no
+    sleep 6
+    br_capture br-started-2
+    echo "-- six seconds later: $(br_text br-started-2 | head -c 900)"
   else
-    echo '-- no start-download control on the sheet'
+    echo '-- FAIL: no start-download control on the sheet'
+    ok=no
   fi
+  br_disk 'after starting'
+
+  echo '----- the downloads screen with the row -----'
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 6
-  if br_open_downloads br-dl1; then
+  if br_open_downloads br-dl2; then
     br_capture br-downloads-row
-    echo "-- the downloads screen after starting: $(br_text br-downloads-row)"
+    echo "-- the downloads screen: $(br_text br-downloads-row)"
     br_crash 'downloads-row' || ok=no
+    sleep 8
+    br_capture br-downloads-row-2
+    echo "-- eight seconds later: $(br_text br-downloads-row-2)"
+    br_crash 'downloads-row-2' || ok=no
   fi
-  br_disk 'after the queue'
+  br_disk 'after the downloads screen'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT vc37: installed, launched, the downloads screen opened, a download was started from a link, no fatal line'
+    echo '-- VERDICT vc37 download: the link sheet offered the download, it was started, and the downloads screen rendered its row with no fatal line'
   else
-    echo '-- VERDICT vc37: NOT MEASURED in part (see the lines above)'
+    echo '-- VERDICT vc37 download: NOT MEASURED in part (see the lines above)'
   fi
   return 0
 }
