@@ -953,6 +953,9 @@ run_browser() {
   kill "$LOGCAT_PID" >/dev/null 2>&1 || true
   echo "-- the app's own lines from the live log, last 40: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -40 | tr '\n' '|' | head -c 2500)"
 
+  echo "-- exit-info, the killer's own record: $(timeout 30 adb shell dumpsys activity exit-info "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -aiE 'reason|subreason|status=|timestamp|importance|exit' | head -14 | tr '\n' '|' | head -c 1600)"
+  echo "-- exit-info, whole: $(timeout 30 adb shell dumpsys activity exit-info "$BR_PKG" 2>/dev/null | tr -d '\r' | tr '\n' '|' | head -c 1800)"
+  echo "-- ANR and kill lines from every buffer: $(adb logcat -b all -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'ANR in|bg anr|did not then call Service.startForeground|lmkd|Killing|am_kill|lowmemorykiller|am_anr|has died' | tail -24 | tr '\n' '|' | head -c 3000)"
   echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
   br_fatal 'end'
