@@ -463,7 +463,7 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
 }
 
 run_review() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
   if grep -q '^player|' ci/review-manifest.txt 2>/dev/null; then
     run_player_smoke
     return $?
@@ -602,6 +602,23 @@ br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
   x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
   echo "-- tap ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
   adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 2
+}
+
+br_immersive() { # the player hides its controls within a second or two: clear the system hint, then tap the middle so the bar comes up
+  local m
+  dump_fresh pl-hint >/dev/null 2>&1 || true
+  m=$(br_find pl-hint '^Got it$|^تم$|^حسناً$|^موافق$')
+  if [ -n "$m" ]; then echo "-- dismissing the full-screen hint: $m"; br_tap_xy "$m"; sleep 1; fi
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 1
+}
+
+br_longpress() { # $1 = "x|y|clickable|text": holds it, for a row whose details live behind a long press
+  local x y
+  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
+  echo "-- long press ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
+  adb shell input swipe "$x" "$y" "$x" "$y" 1200 >/dev/null 2>&1 || true
   sleep 2
 }
 
@@ -1105,15 +1122,33 @@ run_player_smoke() {
     echo "-- tappable on it: $(br_live pl-video)"
     br_crash 'video' || ok=no
     echo '----- the details dialog -----'
-    m=$(br_find pl-video '⋮|المزيد|خيارات|More options|القائمة')
-    if [ -n "$m" ]; then
-      echo "-- the overflow: $m"
-      br_tap_xy "$m"
-      sleep 3
-      br_capture pl-menu
-      echo "-- the menu says: $(br_text pl-menu | head -c 900)"
-      echo "-- tappable in it: $(br_live pl-menu)"
-      m=$(br_find pl-menu 'تفاصيل|Details')
+    br_immersive
+    br_capture pl-controls
+    echo "-- the player controls: $(br_text pl-controls | head -c 900)"
+    echo "-- tappable on them: $(br_live pl-controls)"
+    m=$(br_find pl-controls 'تفاصيل|Details')
+    if [ -z "$m" ]; then
+      m=$(br_find pl-controls '⋮|المزيد|خيارات|More options|القائمة')
+      if [ -n "$m" ]; then
+        echo "-- the overflow: $m"
+        br_tap_xy "$m"
+        sleep 2
+        br_capture pl-menu
+        echo "-- the menu says: $(br_text pl-menu | head -c 900)"
+        echo "-- tappable in it: $(br_live pl-menu)"
+        m=$(br_find pl-menu 'تفاصيل|Details')
+      fi
+    fi
+    if [ -z "$m" ]; then
+      echo '-- no details entry on the player; long-pressing the row in the video list instead'
+      m2=$(br_find pl-videos '\.mp4|DuckandC')
+      if [ -n "$m2" ]; then
+        br_longpress "$m2"
+        br_capture pl-row-hold
+        echo "-- after the long press: $(br_text pl-row-hold | head -c 900)"
+        echo "-- tappable after it: $(br_live pl-row-hold)"
+        m=$(br_find pl-row-hold 'تفاصيل|Details')
+      fi
     fi
     if [ -n "$m" ]; then
       echo "-- the details entry: $m"

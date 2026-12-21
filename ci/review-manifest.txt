@@ -1,2 +1,1 @@
-player|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-vc254/Player-1.26.93-vc254-arabic-signed-c9a74fe8.apk|d46a86095c6108c4e4e94ed3c22f331eb15cab698483e858d0ab669ed2a73ce5|16119523|254
-fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
+browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc38/vudzy-browser-1.0.37-vc38-signed.apk|4c2531bc94f95f1e362b4328fa8e1b5cdaf9f05b87e9bf90f23d61b18dad480b|76974131|38
