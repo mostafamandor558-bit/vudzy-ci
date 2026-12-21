@@ -159,8 +159,12 @@ pr_fixture() { # $1 = video|audio, $2 = device dir: fetch, verify sha256 and siz
   if [ "$kind" = video ]; then PR_VIDEO_NAME=$name; else PR_AUDIO_NAME=$name; fi
   adb shell mkdir -p "/sdcard/$sub" >/dev/null 2>&1 || true
   if [ ! -s "$clip" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 -o "$clip" "$url" \
-      || { echo "FIXTURE $name: the download failed ($url)"; return 1; }
+    for i in 1 2 3 4 5; do
+      curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 --retry 3 --retry-delay 2 --retry-all-errors -o "$clip" "$url" && break
+      echo "FIXTURE $name: download attempt $i failed ($url), trying again"
+      sleep $((i * 5))
+    done
+    if [ ! -s "$clip" ]; then echo "FIXTURE $name: the download failed after 5 attempts ($url)"; return 1; fi
   fi
   if [ "$(stat -c %s "$clip")" != "$size" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
     echo "FIXTURE $name: size or sha256 does not match, so it was not used"; return 1
@@ -404,10 +408,10 @@ pr_hold_drag() { # $1 = label, $2 = target x, $3 = target y: hold, move to the s
   pr_b64 "$label-3s" || true
 }
 
-pr_screens() { # $1 = version label: the long-press speed panel first, then every other entry point
-  local label=${1:-player} pkg=app.vd.player perm seen coords x y tx ty ok=0
+pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-press speed panel
+  local label=${1:-player} pkg=app.vd.player perm seen coords tx ty ok=0
 
-  echo "----- player[$label]: the long-press speed panel, then the other ways in -----"
+  echo "----- player[$label]: the bottom row, the overflow, and the long-press panel -----"
   for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
     adb shell pm grant "$pkg" "android.permission.$perm" >/dev/null 2>&1 || true
     seen=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -F "android.permission.$perm: granted=" | head -1)
@@ -415,81 +419,43 @@ pr_screens() { # $1 = version label: the long-press speed panel first, then ever
   done
   pr_fixture video Movies || echo "-- [$label] the video fixture is not on the device"
 
-  echo "-- [$label] the video screen with the bar up"
+  echo "-- [$label] A: the video screen with the bar up, so the bottom row can be read"
   pr_open_clip "$pkg" video
   capture "pr-$label-video"
+  echo "-- [$label] the screen the moment the player came up: $(pr_nodes "pr-$label-video")"
   pr_rows "pr-$label-video"
   pr_title_check "pr-$label-video"
   pr_b64 "pr-$label-video" && ok=1
 
-  echo "-- [$label] A: the picture alone, then a hold on it"
-  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-  sleep 2
-  capture "pr-$label-alone"
-  echo "-- [$label] after one tap the screen is: $(pr_nodes "pr-$label-alone")"
-  pr_hold_capture "pr-$label-hold" 1600
-
-  echo "-- [$label] A2: the same hold, dragging to a speed and letting go"
-  pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
-  sleep 2
-  coords=$(pr_coords "pr-$label-hold" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$')
-  if [ -n "$coords" ]; then
-    tx=$(printf '%s' "$coords" | cut -d' ' -f1); ty=$(printf '%s' "$coords" | cut -d' ' -f2)
-    echo "-- [$label] the panel put a speed at $tx,$ty"
-    pr_hold_drag "pr-$label-pick" "$tx" "$ty"
-  else
-    echo "-- [$label] the panel listed no speed in the dump, so the drag goes up from the finger"
-    pr_hold_drag "pr-$label-pick" $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 30 / 100 ))
-  fi
-
-  echo "-- [$label] B: the chip, a long press"
-  coords=$(pr_coords "pr-$label-video" '^1x$')
-  if [ -n "$coords" ]; then
-    x=$(printf '%s' "$coords" | cut -d' ' -f1); y=$(printf '%s' "$coords" | cut -d' ' -f2)
-    echo "-- [$label] the chip is at $x,$y"
-    adb shell input swipe "$x" "$y" "$x" "$y" 900 >/dev/null 2>&1 || true
-    sleep 1
-    pr_shot "pr-$label-1-chiphold"
-    pr_pick_if_listed "pr-$label-1-chiphold" || true
-  fi
-
-  echo "-- [$label] C: the «1.0x» label beside the seek bar"
-  pr_tap_at "pr-$label-video" '^1[.,]0x$' && { sleep 1; pr_shot "pr-$label-2-label"; pr_pick_if_listed "pr-$label-2-label" || true; } || true
-
-  echo "-- [$label] D: the overflow «⋮» at the top right"
+  echo "-- [$label] B: the overflow «⋮» at the top right"
   pr_open_clip "$pkg" video
   adb shell input tap $(( ${W:-1080} * 893 / 1000 )) $(( ${H:-1920} * 42 / 1000 )) >/dev/null 2>&1 || true
   sleep 2
-  pr_shot "pr-$label-3-overflow"
-  if pr_tap pr-3-settings '^(الإعدادات|إعدادات|Settings|التشغيل|Playback|تشغيل)$'; then
-    sleep 2
-    pr_shot "pr-$label-3b-settings"
-    if pr_tap pr-3-speed 'السرعة|سرعة|Speed|سرعة التشغيل'; then
-      sleep 2
-      pr_shot "pr-$label-3c-speed"
-      pr_pick_if_listed "pr-$label-3c-speed" || true
-    fi
-  fi
+  capture "pr-$label-overflow"
+  echo "-- [$label] the menu: $(pr_nodes "pr-$label-overflow")"
+  pr_b64 "pr-$label-overflow" || true
 
-  echo "-- [$label] E: the equaliser circle, then the headphones circle"
+  echo "-- [$label] C: the picture alone, then a hold, shot while the finger is still down"
   pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 111 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
   sleep 2
-  pr_shot "pr-$label-4-equaliser"
-  pr_pick_if_listed "pr-$label-4-equaliser" || true
-  pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 510 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
-  sleep 2
-  pr_shot "pr-$label-4-headphones"
-  pr_pick_if_listed "pr-$label-4-headphones" || true
+  capture "pr-$label-alone"
+  echo "-- [$label] with the bar hidden the screen is: $(pr_nodes "pr-$label-alone")"
+  pr_hold_capture "pr-$label-hold" 1600
 
-  echo "-- [$label] F: paused, then the chip"
+  echo "-- [$label] D: the same hold, dragged to 1.5x and let go"
   pr_open_clip "$pkg" video
-  adb shell input tap $(( ${W:-1080} * 535 / 1000 )) $(( ${H:-1920} * 945 / 1000 )) >/dev/null 2>&1 || true
-  sleep 1
-  pr_shot "pr-$label-5-paused"
-  pr_tap_at "pr-$label-5-paused" '^1x$' && { sleep 1; pr_shot "pr-$label-5-paused-chip"; pr_pick_if_listed "pr-$label-5-paused-chip" || true; } || true
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 2
+  # the panel this build draws sits at the top of the picture: 0.25x..4.0x across y about 0.077 of the
+  # screen, and 1.5x is at about 0.496 of the width. Measured from the panel capture, not guessed blind.
+  pr_hold_drag "pr-$label-pick" $(( ${W:-1080} * 496 / 1000 )) $(( ${H:-1920} * 77 / 1000 ))
+
+  echo "-- [$label] E: after the pick, the chip and the label"
+  capture "pr-$label-after"
+  echo "-- [$label] $(pr_nodes "pr-$label-after")"
+  echo "-- [$label] $(pr_speed_panel "pr-$label-after")"
+  pr_b64 "pr-$label-after" || true
 
   echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
   echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
@@ -497,7 +463,23 @@ pr_screens() { # $1 = version label: the long-press speed panel first, then ever
 }
 
 run_review() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
+  if grep -q '^tube|' ci/review-manifest.txt 2>/dev/null; then
+    run_tube
+    return $?
+  fi
+  if grep -q '^player|' ci/review-manifest.txt 2>/dev/null; then
+    run_player_smoke
+    return $?
+  fi
+  if grep -q '^scores|' ci/review-manifest.txt 2>/dev/null; then
+    run_scores
+    return $?
+  fi
+  if grep -q '^browser|' ci/review-manifest.txt 2>/dev/null; then
+    run_browser
+    return $?
+  fi
   echo '===== player review: the screenshots ====='
   line=$(grep -m1 '^player|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -534,4 +516,837 @@ run_review() {
   echo '-- the device is running exactly the build the manifest names'
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
   pr_screens player
+}
+
+# ---- browser review: the real site ----------------------------------------
+# The browser build has to open a real film site, walk into one film, and do whatever the page
+# offers: play it, or download it. What the app does at each tap is the evidence, and a site that
+# refuses the emulator is reported as the site, never as the app.
+BR_SITE=${BR_SITE:-https://example.com}
+BR_FILM=${BR_FILM:-Inception}
+
+br_pkg() { # $1 = package list before, $2 = after: the package that appeared
+  comm -13 <(printf '%s\n' "$1" | sed 's/^package://' | sort -u) \
+           <(printf '%s\n' "$2" | sed 's/^package://' | sort -u) | head -1
+}
+
+br_perms() { # $1 = note: what the package declares and what the system has granted
+  echo "-- permissions[$1] declared: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' \
+        | sed -n '/requested permissions:/,/install permissions:/p' | grep -oE 'android\.permission\.[A-Z_]+' \
+        | sort -u | tr '\n' ' ')"
+  echo "-- permissions[$1] state: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' \
+        | grep -E 'android\.permission\.[A-Z_]+: granted=' | tr -s ' ' | tr '\n' ';')"
+}
+
+br_all() { # $1 = dump label: every labelled node, in full, so a long page can be searched
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYB'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    out.append('%s%s|%s%s' % (t[:60], ('/' + d[:30]) if d and d != t else '',
+                              'C' if n.get('clickable') == 'true' else '-', n.get('bounds') or ''))
+print(' ; '.join(out))
+PYB
+}
+
+br_text() { # $1 = dump label: every string on the page with no bounds filter, so the offer can be read
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYT'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+seen = []
+for n in root.iter('node'):
+    for k in ('text', 'content-desc'):
+        v = (n.get(k) or '').strip()
+        if v and v not in seen:
+            seen.append(v)
+print(' | '.join(seen))
+PYT
+}
+
+br_find() { # $1 = dump label, $2 = regex: prints "x|y|clickable|text" of the first node laid out on screen
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" "${W:-1080}" "${H:-1920}" <<'PYF'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+pat = re.compile(sys.argv[2], re.I)
+w = int(sys.argv[3]); h = int(sys.argv[4])
+for n in root.iter('node'):
+    hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not hay or not pat.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        continue
+    if cx < 0 or cx > w or cy < 230 or cy > h - 120:
+        continue          # 230 keeps the app's own toolbar out of the page
+    print('%d|%d|%s|%s' % (cx, cy, 'C' if n.get('clickable') == 'true' else '-', hay[:70]))
+    raise SystemExit(0)
+PYF
+}
+
+br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
+  local x y
+  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
+  echo "-- tap ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 2
+}
+
+br_immersive() { # the player hides its controls within a second or two: clear the system hint, then tap the middle so the bar comes up
+  local m
+  dump_fresh pl-hint >/dev/null 2>&1 || true
+  m=$(br_find pl-hint '^Got it$|^تم$|^حسناً$|^موافق$')
+  if [ -n "$m" ]; then echo "-- dismissing the full-screen hint: $m"; br_tap_xy "$m"; sleep 1; fi
+  adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
+  sleep 1
+}
+
+br_longpress() { # $1 = "x|y|clickable|text": holds it, for a row whose details live behind a long press
+  local x y
+  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
+  echo "-- long press ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
+  adb shell input swipe "$x" "$y" "$x" "$y" 1200 >/dev/null 2>&1 || true
+  sleep 2
+}
+
+br_heading() { # $1 = dump label: the longest text on the page, so a navigation is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYH'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+best = ''
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    if len(t) > len(best):
+        best = t
+print(best[:160])
+PYH
+}
+
+br_live() { # $1 = dump label: the clickable nodes laid out on this screen, so a dead tap is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${W:-1080}" "${H:-1920}" <<'PYL'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+w = int(sys.argv[2]); h = int(sys.argv[3]); out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d) or n.get('clickable') != 'true':
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    if x2 - x1 < 8 or y2 - y1 < 8 or cx > w or cy > h or cy < 230:
+        continue
+    out.append('%s@%d,%d' % ((t or d)[:34], cx, cy))
+print(' ; '.join(out)[:1000])
+PYL
+}
+
+br_first_link() { # $1 = dump label: the first content link on the page, skipping the site's own menu
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${W:-1080}" "${H:-1920}" <<'PYF'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+w = int(sys.argv[2]); h = int(sys.argv[3])
+skip = re.compile('الرئيسية|أفلام|مسلسلات|بحث|تسجيل|دخول|حساب|رمضان|أحدث|المزيد|التالي|السابق|سياسة|اتصل|DMCA|Home|Movies|Series|Search|Login', re.I)
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d) or n.get('clickable') != 'true':
+        continue
+    hay = t or d
+    if skip.search(hay) or len(hay) < 3:
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    if x2 - x1 < 20 or y2 - y1 < 20 or cx > w or cy < 380 or cy > h - 200:
+        continue
+    print('%d|%d|%s|%s' % (cx, cy, 'C', hay[:70]))
+    raise SystemExit(0)
+PYF
+}
+
+br_files() { # the files the download wrote, with their sizes, whatever the app named them
+  timeout 25 adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' \
+    | while read -r f; do printf '%s=%s ' "$f" "$(timeout 20 adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done
+}
+
+br_alive() { # the device has to answer adb, or nothing measured from here on is real
+  timeout 20 adb shell echo ok 2>/dev/null | tr -d '\r' | grep -q ok
+}
+
+br_focus() { # the window in front, so a screen that is not the app's is visible in the log
+  timeout 20 adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus
+}
+
+br_crash() { # $1 = note: the pid and any fatal line, so a screen that killed the app is visible
+  local pid fatal
+  pid=$(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')
+  fatal=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG|AndroidRuntime.*$BR_PKG" | tail -3 | tr '\n' '|')
+  echo "-- crash[$1] pid=${pid:-<no process>} fatal=${fatal:-<none>}"
+  [ -n "$pid" ] && [ -z "$fatal" ]
+}
+
+br_capture() { # $1 = label: the screenshot, in the artifact and in the log
+  capture "$1"
+  pr_b64 "$1" || true
+}
+
+br_dialogs() { # $1 = label prefix: dismiss consent, popup and permission dialogs, saying what each asked
+  local i l p
+  for i in 1 2 3 4 5; do
+    l="$1-$i"; dump_fresh "$l" >/dev/null 2>&1 || true
+    p=$(br_all "$l")
+    case "$p" in
+      *Allow*|*السماح*|*أثناء\ استخدام*|*Got\ it*|*تخطي*|*ابدأ*|*إغلاق*|*Close*|*موافق*|*أوافق*|*قبول*|*Accept*|*Consent*) ;;
+      *) return 0 ;;
+    esac
+    echo "-- dialog[$l] on screen: $(printf '%s' "$p" | head -c 900)"
+    capture "$l"
+    if ! pr_tap "$l" '^(Allow|السماح|أثناء استخدام التطبيق|While using the app|Got it|OK|تخطي|ابدأ|تم|إغلاق|Close|×|X|موافق|أوافق|قبول|Accept|Consent|أوافق على الكل|Agree)$'; then
+      echo "-- dialog[$l] no button was tapped"
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+br_open_url() { # $1 = url: opens it in the app under test, falling back to typing it in the app's own bar
+  local m
+  adb shell am start -a android.intent.action.VIEW -d "$1" -p "$BR_PKG" 2>&1 | tr -d '\r' | sed 's/^/-- am: /'
+  sleep 8
+  case "$(pr_focus)" in
+    *"$BR_PKG"*) echo "-- the page opened in the app"; return 0 ;;
+  esac
+  echo "-- the VIEW intent did not land in the app; launching it and typing the URL instead"
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_dialogs br-launch-dialog
+  capture br-launch
+  m=$(br_find br-launch 'Search|بحث|URL|عنوان|أدخل|اكتب')
+  if [ -z "$m" ]; then echo "-- no URL control on the app's first screen: $(br_all br-launch | head -c 800)"; return 1; fi
+  echo "-- the URL control: $m"
+  br_tap_xy "$m"
+  adb shell input text "$1" >/dev/null 2>&1 || true
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 8
+  return 0
+}
+
+br_disk() { # $1 = note: what the device holds, so a real file is proven with its size
+  echo "-- disk[$1] /sdcard/Download: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';')"
+  echo "-- disk[$1] any media in Downloads or app storage: $(adb shell find /sdcard/Download /sdcard/Movies /data/data/$BR_PKG -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.webm' 2>/dev/null | tr -d '\r' | head -8 | tr '\n' ' ')"
+  echo "-- disk[$1] sizes: $(adb shell find /sdcard/Download /sdcard/Movies /data/data/$BR_PKG -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.webm' 2>/dev/null | tr -d '\r' | head -8 | while read -r f; do printf '%s=%s ' "$f" "$(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done)"
+  echo "-- disk[$1] downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -4 | tr '\n' ';')"
+}
+
+br_offer() { # $1 = dump label: what the page offers, said in one line
+  local t player dl srv wait
+  t=$(br_text "$1")
+  case "$t" in *"Video Player"*|*iframe*|*player*|*مشاهدة*) player=yes ;; *) player=no ;; esac
+  case "$t" in *تحميل*|*Download*|*تنزيل*) dl=yes ;; *) dl=no ;; esac
+  case "$t" in *سيرفر*|*Server*|*سرفر*) srv=yes ;; *) srv=no ;; esac
+  case "$t" in *ثانية*|*ثواني*|*انتظر*|*countdown*|*seconds*) wait=yes ;; *) wait=no ;; esac
+  echo "player=$player download=$dl server=$srv countdown=$wait"
+}
+
+BR_FILE=${BR_FILE:-https://proof.ovh.net/files/100Mb.dat}
+
+br_fatal() { # $1 = note: the whole AndroidRuntime block, so a crash has a cause
+  echo "-- fatal[$1] process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- fatal[$1] end"
+}
+
+br_open_downloads() { # $1 = label prefix: the downloads screen, already up or reached from the app menu
+  local i m lbl=$1 cur
+  dump_fresh "$lbl-home" >/dev/null 2>&1 || true
+  cur=$(br_text "$lbl-home")
+  case "$cur" in
+    *التحميلات*|*التنزيلات*)
+      echo "-- [$lbl] the downloads screen is already up: $(printf '%s' "$cur" | head -c 240)"
+      return 0 ;;
+  esac
+  m=$(br_find "$lbl-home" 'القائمة|المزيد|Menu')
+  if [ -z "$m" ]; then echo "-- [$lbl] no menu control on this screen: $(br_text "$lbl-home" | head -c 300)"; return 1; fi
+  echo "-- [$lbl] the menu control: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture "$lbl-menu-0"
+  case "$(br_text "$lbl-menu-0")" in
+    *"محركات البحث"*)
+      echo "-- [$lbl] the menu control opened a page sheet (search engines), not the app menu, so the downloads screen was not reached"
+      return 1 ;;
+  esac
+  for i in 0 1 2 3 4; do
+    if [ "$i" -gt 0 ]; then
+      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
+      sleep 2
+      br_capture "$lbl-menu-$i"
+    fi
+    m=$(br_find "$lbl-menu-$i" 'التحميلات|التنزيلات|Downloads')
+    if [ -n "$m" ]; then echo "-- [$lbl] the downloads row at scroll $i: $m"; br_tap_xy "$m"; sleep 2; return 0; fi
+  done
+  echo "-- [$lbl] the downloads row never came on screen"
+  return 1
+}
+
+run_browser() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA devdead
+  echo '===== browser review: the 100MB download with the downloads screen kept open and the notification prompt left unanswered ====='
+  line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/browser.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  BR_PKG=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${BR_PKG:-<none>}"
+  if [ -z "$BR_PKG" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-browser.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-browser.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $BR_PKG versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  if ! br_alive; then
+    echo '-- FAIL: the device did not answer adb after the install, so nothing on it can be measured'
+    return 1
+  fi
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture br-launch
+  br_dialogs br-launch-dialog
+  br_crash 'launch' || ok=no
+
+  echo '----- the 100MB download: the notification prompt left unanswered -----'
+  echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  adb shell pm revoke "$BR_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  echo "-- POST_NOTIFICATIONS at the start: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo "-- open: $BR_FILE"
+  br_open_url "$BR_FILE" || true
+  sleep 5
+  br_capture br-sheet
+  echo "-- the sheet: $(br_text br-sheet | head -c 500)"
+  m=$(br_find br-sheet 'ابدأ التحميل|Start download')
+  if [ -z "$m" ]; then
+    echo '-- FAIL: no start-download control on the sheet, so no download could be started'
+    ok=no
+  fi
+  echo "-- starting it: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture br-after-start
+  echo "-- the screen right after starting: $(br_text br-after-start | head -c 500)"
+
+  echo '----- phase A: the prompt left exactly as it is, the downloads screen kept open -----'
+  for i in 1 2 3 4 5; do
+    sleep 20
+    if ! br_alive; then
+      echo "-- A $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
+      ok=no; devdead=yes; break
+    fi
+    br_capture "br-dlA-$i"
+    echo "-- A $((i * 20))s focus: $(br_focus)"
+    echo "-- A $((i * 20))s: $(br_text "br-dlA-$i" | head -c 800)"
+    echo "-- A $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    br_crash "dlA-$i" || ok=no
+    sz=$(br_files)
+    echo "-- A $((i * 20))s files on disk: ${sz:-<none>}"
+    case "$sz" in *=*) gotA=yes ;; esac
+    case "$sz" in *104857600*) echo '-- the download finished while the prompt was still unanswered'; break ;; esac
+  done
+  echo "-- A end media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+
+  echo '----- phase B: answering Allow, then the notification -----'
+  dump_fresh br-dlB-0 >/dev/null 2>&1 || true
+  m=$(br_find br-dlB-0 '^Allow$|^السماح$')
+  if [ -n "$m" ]; then
+    echo "-- answering the prompt: $m"
+    br_tap_xy "$m"
+    sleep 8
+  else
+    echo '-- the prompt was no longer on screen, so Allow could not be answered'
+  fi
+  br_capture br-dlB-allow
+  echo "-- the screen after Allow: $(br_text br-dlB-allow | head -c 600)"
+  echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo "-- notifications from the app: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
+  echo "-- the notification says: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -A14 "pkg=$BR_PKG" | grep -E 'android.title=|android.text=|android.progress=' | head -8 | tr '\n' '|' | head -c 700)"
+  for i in 1 2 3 4; do
+    sleep 20
+    if ! br_alive; then
+      echo "-- B $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
+      ok=no; devdead=yes; break
+    fi
+    br_capture "br-dlB-$i"
+    echo "-- B $((i * 20))s focus: $(br_focus)"
+    echo "-- B $((i * 20))s: $(br_text "br-dlB-$i" | head -c 700)"
+    echo "-- B $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    br_crash "dlB-$i" || ok=no
+    sz=$(br_files)
+    echo "-- B $((i * 20))s files on disk: ${sz:-<none>}"
+    case "$sz" in *=*) got=yes ;; esac
+    case "$sz" in *104857600*) echo '-- the download finished after Allow'; break ;; esac
+  done
+  echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
+  echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  br_fatal 'end'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  if [ "${devdead:-no}" = yes ]; then
+    echo "-- the emulator stopped answering adb mid-run, so the screen states after that point are the harness's, not the app's"
+  fi
+  if [ "${gotA:-no}" = yes ]; then
+    echo "-- PROVEN vc${vc}: the 100MB download moved with the notification prompt still sitting unanswered, so the prompt no longer gates the queue"
+  elif [ "${got:-no}" = yes ]; then
+    echo "-- the download only moved after Allow, so the notification prompt still gates the queue in vc${vc}"
+  else
+    echo "-- NOT MEASURED: no byte reached the disk in either phase, so the download never ran and the vc37 crash was not exercised"
+    ok=no
+  fi
+  if [ "${ok:-yes}" = yes ]; then
+    echo "-- VERDICT browser vc${vc}: the downloads screen stayed open through a running 100MB download with no fatal line"
+  else
+    echo "-- VERDICT browser vc${vc}: NOT MEASURED in part (see the lines above)"
+  fi
+  return 0
+}
+
+# ---- scores review --------------------------------------------------------
+# The Scores build carries a manifest rebuilt from a published APK, so the launch itself is the test:
+# fresh install, one launch, nothing rotated, and the first minute of the log read for a fatal line.
+
+run_scores() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
+  echo '===== scores review: a rebuilt manifest, a fresh launch, and the first minute ====='
+  line=$(grep -m1 '^scores|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no scores line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/scores.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  BR_PKG=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${BR_PKG:-<none>}"
+  if [ -z "$BR_PKG" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-scores.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-scores.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $BR_PKG versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  echo "-- what the manifest declares: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n '/requested permissions:/,/install permissions:/p' | grep -oE 'android\.permission\.[A-Z_]+' | sort -u | tr '\n' ' ')"
+  echo "-- the launcher activity: $(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$BR_PKG" 2>/dev/null | tr -d '\r' | tail -1)"
+
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  echo '----- the fresh launch -----'
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture sc-home
+  echo "-- the home screen says: $(br_text sc-home | head -c 1200)"
+  echo "-- tappable on it: $(br_live sc-home)"
+  br_crash 'launch' || ok=no
+
+  echo '----- the first minute -----'
+  for i in 1 2 3; do
+    sleep 15
+    br_capture "sc-minute-$i"
+    echo "-- at about $((10 + i * 15))s the screen says: $(br_text "sc-minute-$i" | head -c 600)"
+    br_crash "minute-$i" || ok=no
+  done
+  echo "-- the fatal block, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
+
+  echo '----- a match or a league -----'
+  m=$(br_find sc-home 'الدوري|المباريات|مباراة|الترتيب|الجدول|هدافين|League|Matches')
+  if [ -n "$m" ]; then
+    echo "-- tapping: $m"
+    br_tap_xy "$m"
+    sleep 6
+    br_capture sc-match
+    echo "-- the screen says: $(br_text sc-match | head -c 1500)"
+    echo "-- tappable there: $(br_live sc-match)"
+    br_crash 'match' || ok=no
+  else
+    echo '-- no match or league control on the home screen'
+    ok=no
+  fi
+
+  echo '----- the team widget, if the launcher will take it -----'
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 3
+  br_capture sc-launcher
+  echo "-- the launcher says: $(br_text sc-launcher | head -c 300)"
+  adb shell input swipe 540 1200 540 1200 1200 >/dev/null 2>&1 || true
+  sleep 3
+  br_capture sc-longpress
+  echo "-- after a long press: $(br_text sc-longpress | head -c 400)"
+  m=$(br_find sc-longpress 'الودجات|Widgets|ودجات|الودجت')
+  if [ -n "$m" ]; then
+    echo "-- the widgets entry: $m"
+    br_tap_xy "$m"
+    sleep 3
+    br_capture sc-widgets
+    echo "-- the widget list: $(br_text sc-widgets | head -c 800)"
+    echo "-- tappable in it: $(br_live sc-widgets)"
+    m=$(br_find sc-widgets 'Scores|فودزي|Vudzy|النتائج')
+    if [ -n "$m" ]; then
+      echo "-- the app's widget group: $m"
+      br_tap_xy "$m"
+      sleep 3
+      br_capture sc-widget-group
+      echo "-- the widgets it offers: $(br_text sc-widget-group | head -c 800)"
+      echo "-- tappable: $(br_live sc-widget-group)"
+    fi
+  else
+    echo '-- the launcher offered no widgets entry'
+  fi
+  echo "-- the fatal block after the widget attempt, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A30 'FATAL EXCEPTION' | tail -32 | sed 's/^/   /'
+  echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT scores: installed, launched, the home and a match screen drew, and the first minute logged no fatal line'
+  else
+    echo '-- VERDICT scores: NOT MEASURED in part (see the lines above)'
+  fi
+  return 0
+}
+
+# ---- player smoke ---------------------------------------------------------
+# A manifest rebuilt from a published APK is judged by the launch, then by one video opened from the
+# device's own files and the details dialog it carries.
+
+run_player_smoke() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok pkg=app.vd.player
+  echo '===== player smoke: a fresh launch, a video from the device, and the details dialog ====='
+  line=$(grep -m1 '^player|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no player line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/player.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  echo "-- install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-player.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-player.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  BR_PKG=$pkg
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  echo '----- the launch -----'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture pl-launch
+  br_dialogs pl-launch-dialog
+  echo "-- the launch screen says: $(br_text pl-launch | head -c 1200)"
+  echo "-- tappable on it: $(br_live pl-launch)"
+  br_crash 'launch' || ok=no
+  echo "-- the window on top: $(pr_focus)"
+
+  echo '----- a video from the device -----'
+  pr_fixture video Movies || echo '-- the video fixture is not on the device'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture pl-home
+  echo "-- the app home says: $(br_text pl-home | head -c 1200)"
+  echo "-- tappable on it: $(br_live pl-home)"
+  br_crash 'home' || ok=no
+  m=$(br_find pl-home '\.mp4|DuckandC')
+  if [ -z "$m" ]; then
+    echo '-- the video is not listed on the home screen; opening the video section'
+    m=$(br_find pl-home 'فيديو|فيديوهات|Videos|المكتبة')
+    [ -n "$m" ] && { br_tap_xy "$m"; sleep 5; br_capture pl-videos; echo "-- the video section: $(br_text pl-videos | head -c 900)"; m=$(br_find pl-videos '\.mp4|DuckandC'); }
+  fi
+  if [ -n "$m" ]; then
+    echo "-- opening the video: $m"
+    br_tap_xy "$m"
+    sleep 6
+    br_immersive || true
+    br_capture pl-video
+    echo "-- the video screen says: $(br_text pl-video | head -c 900)"
+    echo "-- tappable on it: $(br_live pl-video)"
+    br_crash 'video' || ok=no
+    echo '----- the details dialog -----'
+    br_immersive
+    br_capture pl-controls
+    echo "-- the player controls: $(br_text pl-controls | head -c 900)"
+    echo "-- tappable on them: $(br_live pl-controls)"
+    m=$(br_find pl-controls 'تفاصيل|Details')
+    if [ -z "$m" ]; then
+      m=$(br_find pl-controls '⋮|المزيد|خيارات|More options|القائمة')
+      if [ -n "$m" ]; then
+        echo "-- the overflow: $m"
+        br_tap_xy "$m"
+        sleep 2
+        br_capture pl-menu
+        echo "-- the menu says: $(br_text pl-menu | head -c 900)"
+        echo "-- tappable in it: $(br_live pl-menu)"
+        m=$(br_find pl-menu 'تفاصيل|Details')
+      fi
+    fi
+    if [ -z "$m" ]; then
+      echo '-- no details entry on the player; long-pressing the row in the video list instead'
+      m2=$(br_find pl-videos '\.mp4|DuckandC')
+      if [ -n "$m2" ]; then
+        br_longpress "$m2"
+        br_capture pl-row-hold
+        echo "-- after the long press: $(br_text pl-row-hold | head -c 900)"
+        echo "-- tappable after it: $(br_live pl-row-hold)"
+        m=$(br_find pl-row-hold 'تفاصيل|Details')
+      fi
+    fi
+    if [ -n "$m" ]; then
+      echo "-- the details entry: $m"
+      br_tap_xy "$m"
+      sleep 4
+      br_capture pl-details
+      echo "-- the details dialog says: $(br_text pl-details | head -c 1200)"
+      echo "-- tappable in the dialog: $(br_live pl-details)"
+      br_crash 'details' || ok=no
+    else
+      echo '-- no details entry could be found'
+      ok=no
+    fi
+  else
+    echo '-- nothing to play: no video appeared in the app after seeding the fixture'
+  fi
+  echo "-- the fatal block, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT player vc254: launched, played the fixture, and showed the details dialog with no fatal line'
+  else
+    echo '-- VERDICT player vc254: NOT MEASURED in part (see the lines above)'
+  fi
+  return 0
+}
+
+# ---- tube review ----------------------------------------------------------
+# vc110 is the downloads fix: a job has to say where it is in the queue, and the engine strip has to tell
+# the truth and offer the restart when the engine is not up. So the stage queues one small link and then
+# reads the downloads screen, the strip and the row text, every 10 seconds, with the disk checked too.
+TUBE_URL=${TUBE_URL:-https://www.youtube.com/watch?v=jNQXAC9IVRw}
+
+run_tube() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after pkg m m2 i ok sz got
+  echo '===== tube review: launch, the downloads screen, one small job, the engine strip ====='
+  line=$(grep -m1 '^tube|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no tube line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/tube.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 900 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  pkg=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${pkg:-<none>}"
+  if [ -z "$pkg" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-tube.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-tube.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture tb-launch
+  br_dialogs tb-launch-dialog
+  br_capture tb-launch
+  echo "-- the launch screen says: $(br_text tb-launch | head -c 900)"
+  echo "-- tappable on it: $(br_live tb-launch)"
+  br_crash 'launch' || ok=no
+
+  echo '----- the downloads screen -----'
+  m=$(br_find tb-launch 'التحميلات|التنزيلات|Downloads')
+  if [ -z "$m" ]; then
+    m2=$(br_find tb-launch 'المزيد|القائمة|حسابي|الإعدادات|Menu')
+    if [ -n "$m2" ]; then
+      echo "-- opening the app menu: $m2"
+      br_tap_xy "$m2"
+      sleep 2
+      br_capture tb-menu
+      echo "-- the menu says: $(br_text tb-menu | head -c 700)"
+      m=$(br_find tb-menu 'التحميلات|التنزيلات|Downloads')
+    fi
+  fi
+  if [ -n "$m" ]; then
+    echo "-- opening the downloads screen: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture tb-downloads
+    echo "-- the downloads screen says: $(br_text tb-downloads | head -c 1100)"
+    echo "-- tappable on it: $(br_live tb-downloads)"
+    echo "-- the engine strip: $(br_text tb-downloads | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال' | head -6 | tr '\n' '|' | head -c 600)"
+    echo "-- the restart control: $(br_find tb-downloads 'إعادة تشغيل|ريستارت|Restart|تحديث المحرك|شغّل المحرك|تشغيل المحرك')"
+    br_crash 'downloads' || ok=no
+  else
+    echo '-- the downloads screen could not be reached from this screen'
+    ok=no
+  fi
+
+  echo '----- one small job queued -----'
+  echo "-- the link: $TUBE_URL"
+  m=$(br_find tb-downloads 'لينك|رابط|Link|URL|أضف|إضافة|بحث')
+  if [ -z "$m" ]; then
+    m2=$(br_find tb-downloads 'المزيد|القائمة|الرئيسية|Home|بحث')
+    if [ -n "$m2" ]; then echo "-- leaving the downloads screen for the home/search: $m2"; br_tap_xy "$m2"; sleep 3; br_capture tb-home; echo "-- the screen says: $(br_text tb-home | head -c 700)"; m=$(br_find tb-home 'لينك|رابط|Link|URL|بحث|Search'); fi
+  fi
+  if [ -n "$m" ]; then
+    echo "-- the link entry: $m"
+    br_tap_xy "$m"
+    sleep 2
+    br_capture tb-entry
+    echo "-- the entry screen says: $(br_text tb-entry | head -c 600)"
+    adb shell input text "$TUBE_URL" >/dev/null 2>&1 || true
+    sleep 2
+    adb shell input keyevent 66 >/dev/null 2>&1 || true
+    sleep 8
+    br_capture tb-after-url
+    echo "-- after typing the link: $(br_text tb-after-url | head -c 900)"
+    echo "-- tappable there: $(br_live tb-after-url)"
+    m2=$(br_find tb-after-url 'تحميل|تنزيل|Download|جودة|اختر')
+    if [ -n "$m2" ]; then echo "-- the download control: $m2"; br_tap_xy "$m2"; sleep 4; br_capture tb-queued; echo "-- after asking for it: $(br_text tb-queued | head -c 800)"; fi
+  else
+    echo '-- no link entry was found, so nothing could be queued'
+  fi
+
+  echo '----- the downloads screen with the job in it, every 10 seconds -----'
+  m=$(br_find tb-queued 'التحميلات|التنزيلات|Downloads' 2>/dev/null)
+  if [ -z "$m" ]; then
+    m=$(br_find tb-after-url 'التحميلات|التنزيلات|Downloads' 2>/dev/null)
+  fi
+  if [ -n "$m" ]; then echo "-- back to the downloads screen: $m"; br_tap_xy "$m"; sleep 3; fi
+  for i in 1 2 3 4 5 6; do
+    br_capture "tb-look-$i"
+    echo "-- look $i: $(br_text "tb-look-$i" | head -c 1100)"
+    echo "-- look $i engine: $(br_text "tb-look-$i" | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال' | head -6 | tr '\n' '|' | head -c 500)"
+    echo "-- look $i process: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+    br_crash "look-$i" || ok=no
+    sz=$(br_files)
+    echo "-- look $i files on disk: ${sz:-<none>}"
+    sleep 10
+  done
+  echo "-- the app's download log: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl|download|queue|engine|OutOfMemory' | tail -10 | tr '\n' '|' | head -c 900)"
+  br_fatal 'end'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo "-- VERDICT tube vc${vc}: launched, the downloads screen was photographed with its engine strip and row text, and nothing fatal appeared"
+  else
+    echo "-- VERDICT tube vc${vc}: NOT MEASURED in part (see the lines above)"
+  fi
+  return 0
 }

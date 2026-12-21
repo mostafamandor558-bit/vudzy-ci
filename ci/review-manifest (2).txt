@@ -1,0 +1,1 @@
+browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc39/vudzy-browser-1.0.38-vc39-signed.apk|0291958cdaa277fc157f8d1d1f7670ef390eaa40ae7058952785fea6235134dd|76974131|39
