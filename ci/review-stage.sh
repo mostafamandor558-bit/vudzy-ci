@@ -95,20 +95,37 @@ pr_welcome() { # taps the app's first-run «موافق» if it is on screen
   return 1
 }
 
-pr_open_video() { # opens the seeded clip from wherever the app lists it
-  if pr_tap pr-v-open '\.mp4|DuckandC'; then return 0; fi
-  if pr_tap pr-v-folder 'فيديو واحد|الفيديوهات|فيديوهات|المجلدات|Movies|فيديو'; then
-    sleep 3
-    if pr_tap pr-v-list '\.mp4|DuckandC|Duck'; then return 0; fi
+pr_immersive() { # the system's «Viewing full screen / Got it» confirmation, when it is in front
+  if pr_tap pr-immersive '^(Got it|تمام|حسنًا|حسنا|موافق|OK)$'; then
+    sleep 1
+    echo '-- the immersive-mode confirmation was dismissed'
+    return 0
   fi
+  return 1
+}
+
+pr_open_video() { # opens the seeded clip from wherever the app lists it
+  if pr_tap pr-v-open '\.mp4|DuckandC'; then pr_immersive || true; return 0; fi
+  if pr_tap pr-v-tab '^الملفات$|^الملفات|^Files$'; then
+    sleep 3
+    if pr_tap pr-v-list '\.mp4|DuckandC|Duck'; then pr_immersive || true; return 0; fi
+  fi
+  if pr_tap pr-v-folder 'فيديو واحد|الفيديوهات|فيديوهات|Movies'; then
+    sleep 3
+    if pr_tap pr-v-list2 '\.mp4|DuckandC|Duck'; then pr_immersive || true; return 0; fi
+  fi
+  echo '-- what the app was showing when no clip could be reached:'
+  echo "   $(pr_nodes pr-v-last)"
   return 1
 }
 
 pr_open_music() { # opens the music section, then the seeded song
   if pr_tap pr-m-open 'الموسيقى|موسيقى|الصوتيات|الأغاني|أغاني|Music'; then
     sleep 3
-    if pr_tap pr-m-list '\.mp3|mpthreetest'; then return 0; fi
+    if pr_tap pr-m-list '\.mp3|mpthreetest'; then pr_immersive || true; return 0; fi
   fi
+  echo '-- what the app was showing when the music section could not be reached:'
+  echo "   $(pr_nodes pr-m-last)"
   return 1
 }
 
@@ -317,6 +334,7 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
     echo "-- [$label] A: no clip row on the home screen; opening the clip by intent instead"
     adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Movies/${PR_VIDEO_NAME:-clip.mp4}" -t video/mp4 -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
     sleep 7
+    pr_immersive || true
     adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
     sleep 2
     capture "pr-$label-video"
@@ -330,6 +348,7 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   sleep 1
   adb shell am start -W -n "$pkg/app.vp.MainActivity" >/dev/null 2>&1 || true
   sleep 6
+  pr_welcome || true
   if pr_open_music; then
     sleep 3
     capture "pr-$label-musiclist"
@@ -356,6 +375,7 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
     echo "-- [$label] B: opening the song by intent instead"
     adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Music/${PR_AUDIO_NAME}" -t audio/mpeg -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
     sleep 7
+    pr_immersive || true
     capture "pr-$label-music"
     echo "-- [$label] focus after the intent: $(pr_focus)"
     echo "-- [$label] music screen (by intent): $(pr_nodes "pr-$label-music")"
