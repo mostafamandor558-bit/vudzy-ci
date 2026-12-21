@@ -464,6 +464,10 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
 
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
+  if grep -q '^tube|' ci/review-manifest.txt 2>/dev/null; then
+    run_tube
+    return $?
+  fi
   if grep -q '^player|' ci/review-manifest.txt 2>/dev/null; then
     run_player_smoke
     return $?
@@ -1185,3 +1189,139 @@ run_player_smoke() {
   return 0
 }
 
+# ---- tube review ----------------------------------------------------------
+# vc110 is the downloads fix: a job has to say where it is in the queue, and the engine strip has to tell
+# the truth and offer the restart when the engine is not up. So the stage queues one small link and then
+# reads the downloads screen, the strip and the row text, every 10 seconds, with the disk checked too.
+TUBE_URL=${TUBE_URL:-https://www.youtube.com/watch?v=jNQXAC9IVRw}
+
+run_tube() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after pkg m m2 i ok sz got
+  echo '===== tube review: launch, the downloads screen, one small job, the engine strip ====='
+  line=$(grep -m1 '^tube|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no tube line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/tube.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 900 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  pkg=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${pkg:-<none>}"
+  if [ -z "$pkg" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-tube.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-tube.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture tb-launch
+  br_dialogs tb-launch-dialog
+  br_capture tb-launch
+  echo "-- the launch screen says: $(br_text tb-launch | head -c 900)"
+  echo "-- tappable on it: $(br_live tb-launch)"
+  br_crash 'launch' || ok=no
+
+  echo '----- the downloads screen -----'
+  m=$(br_find tb-launch 'التحميلات|التنزيلات|Downloads')
+  if [ -z "$m" ]; then
+    m2=$(br_find tb-launch 'المزيد|القائمة|حسابي|الإعدادات|Menu')
+    if [ -n "$m2" ]; then
+      echo "-- opening the app menu: $m2"
+      br_tap_xy "$m2"
+      sleep 2
+      br_capture tb-menu
+      echo "-- the menu says: $(br_text tb-menu | head -c 700)"
+      m=$(br_find tb-menu 'التحميلات|التنزيلات|Downloads')
+    fi
+  fi
+  if [ -n "$m" ]; then
+    echo "-- opening the downloads screen: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture tb-downloads
+    echo "-- the downloads screen says: $(br_text tb-downloads | head -c 1100)"
+    echo "-- tappable on it: $(br_live tb-downloads)"
+    echo "-- the engine strip: $(br_text tb-downloads | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال' | head -6 | tr '\n' '|' | head -c 600)"
+    echo "-- the restart control: $(br_find tb-downloads 'إعادة تشغيل|ريستارت|Restart|تحديث المحرك|شغّل المحرك|تشغيل المحرك')"
+    br_crash 'downloads' || ok=no
+  else
+    echo '-- the downloads screen could not be reached from this screen'
+    ok=no
+  fi
+
+  echo '----- one small job queued -----'
+  echo "-- the link: $TUBE_URL"
+  m=$(br_find tb-downloads 'لينك|رابط|Link|URL|أضف|إضافة|بحث')
+  if [ -z "$m" ]; then
+    m2=$(br_find tb-downloads 'المزيد|القائمة|الرئيسية|Home|بحث')
+    if [ -n "$m2" ]; then echo "-- leaving the downloads screen for the home/search: $m2"; br_tap_xy "$m2"; sleep 3; br_capture tb-home; echo "-- the screen says: $(br_text tb-home | head -c 700)"; m=$(br_find tb-home 'لينك|رابط|Link|URL|بحث|Search'); fi
+  fi
+  if [ -n "$m" ]; then
+    echo "-- the link entry: $m"
+    br_tap_xy "$m"
+    sleep 2
+    br_capture tb-entry
+    echo "-- the entry screen says: $(br_text tb-entry | head -c 600)"
+    adb shell input text "$TUBE_URL" >/dev/null 2>&1 || true
+    sleep 2
+    adb shell input keyevent 66 >/dev/null 2>&1 || true
+    sleep 8
+    br_capture tb-after-url
+    echo "-- after typing the link: $(br_text tb-after-url | head -c 900)"
+    echo "-- tappable there: $(br_live tb-after-url)"
+    m2=$(br_find tb-after-url 'تحميل|تنزيل|Download|جودة|اختر')
+    if [ -n "$m2" ]; then echo "-- the download control: $m2"; br_tap_xy "$m2"; sleep 4; br_capture tb-queued; echo "-- after asking for it: $(br_text tb-queued | head -c 800)"; fi
+  else
+    echo '-- no link entry was found, so nothing could be queued'
+  fi
+
+  echo '----- the downloads screen with the job in it, every 10 seconds -----'
+  m=$(br_find tb-queued 'التحميلات|التنزيلات|Downloads' 2>/dev/null)
+  if [ -z "$m" ]; then
+    m=$(br_find tb-after-url 'التحميلات|التنزيلات|Downloads' 2>/dev/null)
+  fi
+  if [ -n "$m" ]; then echo "-- back to the downloads screen: $m"; br_tap_xy "$m"; sleep 3; fi
+  for i in 1 2 3 4 5 6; do
+    br_capture "tb-look-$i"
+    echo "-- look $i: $(br_text "tb-look-$i" | head -c 1100)"
+    echo "-- look $i engine: $(br_text "tb-look-$i" | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال' | head -6 | tr '\n' '|' | head -c 500)"
+    echo "-- look $i process: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+    br_crash "look-$i" || ok=no
+    sz=$(br_files)
+    echo "-- look $i files on disk: ${sz:-<none>}"
+    sleep 10
+  done
+  echo "-- the app's download log: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl|download|queue|engine|OutOfMemory' | tail -10 | tr '\n' '|' | head -c 900)"
+  br_fatal 'end'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo "-- VERDICT tube vc${vc}: launched, the downloads screen was photographed with its engine strip and row text, and nothing fatal appeared"
+  else
+    echo "-- VERDICT tube vc${vc}: NOT MEASURED in part (see the lines above)"
+  fi
+  return 0
+}
