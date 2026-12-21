@@ -740,7 +740,7 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser smoke: the menu sheet, scrolled to its end, looking for the downloads row ====='
+  echo '===== browser smoke: the downloads screen, opened from the menu sheet ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -782,31 +782,46 @@ run_browser() {
   sleep 8
   br_capture br-launch
   br_dialogs br-launch-dialog
-  echo "-- tappable on launch: $(br_live br-launch)"
   br_crash 'launch' || ok=no
   m=$(br_find br-launch 'القائمة|المزيد|Menu')
-  if [ -z "$m" ]; then
-    echo '-- FAIL: no menu control on the launch screen'
-    return 1
-  fi
+  if [ -z "$m" ]; then echo '-- FAIL: no menu control on the launch screen'; return 1; fi
   echo "-- the menu control: $m"
   br_tap_xy "$m"
   sleep 3
   br_capture br-menu
   br_crash 'menu' || ok=no
-  for i in 1 2 3 4; do
-    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
-    sleep 2
-    br_capture "br-menu-$i"
-    echo "-- the dump at menu scroll $i: $(br_text "br-menu-$i" | head -c 400)"
-    br_crash "menu-$i" || ok=no
+
+  m=""
+  for i in 0 1 2 3; do
+    if [ "$i" -gt 0 ]; then
+      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
+      sleep 2
+      br_capture "br-menu-$i"
+      br_crash "menu-$i" || ok=no
+    fi
+    m=$(br_find "br-menu${i:+-$i}" 'التحميلات|التنزيلات|Downloads')
+    echo "-- scroll $i: the downloads row -> ${m:-<not on screen>}; the sheet says: $(br_text "br-menu${i:+-$i}" | head -c 300)"
+    [ -n "$m" ] && break
   done
+  if [ -n "$m" ]; then
+    echo "-- the downloads row: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture br-downloads
+    echo "-- the downloads screen says: $(br_text br-downloads | head -c 1200)"
+    echo "-- tappable on the downloads screen: $(br_live br-downloads)"
+    echo "-- the window on top: $(pr_focus)"
+    br_crash 'downloads' || ok=no
+  else
+    echo '-- FAIL: the downloads row never came on screen in the menu sheet'
+    ok=no
+  fi
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT menu: the sheet opened and scrolled to its end with no fatal line'
+    echo '-- VERDICT downloads: the screen opened with no fatal line'
   else
-    echo '-- VERDICT menu: NOT MEASURED (see the crash lines above)'
+    echo '-- VERDICT downloads: NOT MEASURED (see the lines above)'
   fi
   return 0
 }
