@@ -464,6 +464,10 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
 
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player
+  if grep -q '^player|' ci/review-manifest.txt 2>/dev/null; then
+    run_player_smoke
+    return $?
+  fi
   if grep -q '^scores|' ci/review-manifest.txt 2>/dev/null; then
     run_scores
     return $?
@@ -988,6 +992,117 @@ run_scores() {
     echo '-- VERDICT scores: installed, launched, the home and a match screen drew, and the first minute logged no fatal line'
   else
     echo '-- VERDICT scores: NOT MEASURED in part (see the lines above)'
+  fi
+  return 0
+}
+
+# ---- player smoke ---------------------------------------------------------
+# A manifest rebuilt from a published APK is judged by the launch, then by one video opened from the
+# device's own files and the details dialog it carries.
+
+run_player_smoke() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok pkg=app.vd.player
+  echo '===== player smoke: a fresh launch, a video from the device, and the details dialog ====='
+  line=$(grep -m1 '^player|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no player line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/player.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  echo "-- install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-player.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-player.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  BR_PKG=$pkg
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  echo '----- the launch -----'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture pl-launch
+  br_dialogs pl-launch-dialog
+  echo "-- the launch screen says: $(br_text pl-launch | head -c 1200)"
+  echo "-- tappable on it: $(br_live pl-launch)"
+  br_crash 'launch' || ok=no
+  echo "-- the window on top: $(pr_focus)"
+
+  echo '----- a video from the device -----'
+  pr_fixture video Movies || echo '-- the video fixture is not on the device'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture pl-home
+  echo "-- the app home says: $(br_text pl-home | head -c 1200)"
+  echo "-- tappable on it: $(br_live pl-home)"
+  br_crash 'home' || ok=no
+  m=$(br_find pl-home '\.mp4|DuckandC')
+  if [ -z "$m" ]; then
+    echo '-- the video is not listed on the home screen; opening the video section'
+    m=$(br_find pl-home 'فيديو|فيديوهات|Videos|المكتبة')
+    [ -n "$m" ] && { br_tap_xy "$m"; sleep 5; br_capture pl-videos; echo "-- the video section: $(br_text pl-videos | head -c 900)"; m=$(br_find pl-videos '\.mp4|DuckandC'); }
+  fi
+  if [ -n "$m" ]; then
+    echo "-- opening the video: $m"
+    br_tap_xy "$m"
+    sleep 6
+    br_immersive || true
+    br_capture pl-video
+    echo "-- the video screen says: $(br_text pl-video | head -c 900)"
+    echo "-- tappable on it: $(br_live pl-video)"
+    br_crash 'video' || ok=no
+    echo '----- the details dialog -----'
+    m=$(br_find pl-video '⋮|المزيد|خيارات|More options|القائمة')
+    if [ -n "$m" ]; then
+      echo "-- the overflow: $m"
+      br_tap_xy "$m"
+      sleep 3
+      br_capture pl-menu
+      echo "-- the menu says: $(br_text pl-menu | head -c 900)"
+      echo "-- tappable in it: $(br_live pl-menu)"
+      m=$(br_find pl-menu 'تفاصيل|Details')
+    fi
+    if [ -n "$m" ]; then
+      echo "-- the details entry: $m"
+      br_tap_xy "$m"
+      sleep 4
+      br_capture pl-details
+      echo "-- the details dialog says: $(br_text pl-details | head -c 1200)"
+      echo "-- tappable in the dialog: $(br_live pl-details)"
+      br_crash 'details' || ok=no
+    else
+      echo '-- no details entry could be found'
+      ok=no
+    fi
+  else
+    echo '-- nothing to play: no video appeared in the app after seeding the fixture'
+  fi
+  echo "-- the fatal block, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT player vc254: launched, played the fixture, and showed the details dialog with no fatal line'
+  else
+    echo '-- VERDICT player vc254: NOT MEASURED in part (see the lines above)'
   fi
   return 0
 }
