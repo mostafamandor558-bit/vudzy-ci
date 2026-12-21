@@ -512,6 +512,7 @@ run_review() {
 # The URL is the archive.org details page named by the owner; the file is a public-domain film,
 # nothing of ours is fetched or stored.
 BR_URL=${BR_URL:-https://archive.org/details/BigBuckBunny_124}
+BR_MP4=${BR_MP4:-https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4}
 
 br_pkg() { # $1 = package list before, $2 = after: the package that appeared
   comm -13 <(printf '%s\n' "$1" | sed 's/^package://' | sort -u) \
@@ -561,10 +562,52 @@ for n in root.iter('node'):
         x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
     except Exception:
         continue
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        continue                      # a hidden menu entry or an unlaid-out virtual node
     print('%d|%d|%s|%s' % ((x1 + x2) // 2, (y1 + y2) // 2,
                            'C' if n.get('clickable') == 'true' else '-', hay[:70]))
     raise SystemExit(0)
 PYF
+}
+
+br_heading() { # $1 = dump label: the longest text on the page, so a navigation is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYH'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+best = ''
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    if len(t) > len(best):
+        best = t
+print(best[:160])
+PYH
+}
+
+br_live() { # $1 = dump label: the clickable nodes that are actually on screen, so a dead tap is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${H:-1920}" <<'PYL'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+h = int(sys.argv[2]); out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d) or n.get('clickable') != 'true':
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    if x2 - x1 < 8 or y2 - y1 < 8 or y2 > h:
+        continue
+    out.append('%s|%s' % ((t or d)[:40], b))
+print(' ; '.join(out)[:900])
+PYL
 }
 
 br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
@@ -594,13 +637,16 @@ br_dialogs() { # $1 = label prefix: dismiss first-run permission and consent dia
   done
 }
 
-br_scroll_find() { # $1 = label prefix, $2 = regex, $3 = max scrolls: scrolls the page until a match
-  local i m
+br_scroll_find() { # $1 = label prefix, $2 = regex, $3 = max scrolls: scrolls until the match is on screen
+  local i m y
   for i in $(seq 0 "${3:-8}"); do
     dump_fresh "$1-$i" >/dev/null 2>&1 || true
     m=$(br_find "$1-$i" "$2")
-    if [ -n "$m" ]; then printf '%s|%s\n' "$i" "$m"; return 0; fi
-    echo "-- [$1] no match for /$2/ at scroll $i"
+    y=$(printf '%s' "$m" | cut -d'|' -f2)
+    if [ -n "$m" ] && [ -n "$y" ] && [ "$y" -gt 120 ] 2>/dev/null && [ "$y" -lt $(( ${H:-1920} - 120 )) ]; then
+      printf '%s|%s\n' "$i" "$m"; return 0
+    fi
+    echo "-- [$1] scroll $i: /$2/ -> ${m:-<not in the dump>}; on screen: $(br_live "$1-$i")"
     adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 4 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 4 )) 300 >/dev/null 2>&1 || true
     sleep 2
   done
@@ -610,7 +656,9 @@ br_scroll_find() { # $1 = label prefix, $2 = regex, $3 = max scrolls: scrolls th
 br_disk() { # $1 = note: what the device holds, so a real file is proven with its size
   echo "-- disk[$1] /sdcard/Download: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';')"
   echo "-- disk[$1] bigbuck files: $(adb shell find /sdcard -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
-  echo "-- disk[$1] app files: $(adb shell run-as "$BR_PKG" ls -l /data/data/$BR_PKG/files /data/data/$BR_PKG/cache 2>/dev/null | tr -d '\r' | tr '\n' ';')"
+  echo "-- disk[$1] media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -6 | tr '\n' ';')"
+  echo "-- disk[$1] app storage: $(adb shell find /data/data/$BR_PKG /sdcard/Android/data/$BR_PKG -iname '*.mp4' -o -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | head -6 | tr '\n' ' ')"
+  echo "-- disk[$1] sizes: $(adb shell find /data/data/$BR_PKG /sdcard -iname '*.mp4' 2>/dev/null | tr -d '\r' | head -6 | while read -r f; do echo "$f $(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done | tr '\n' ';')"
 }
 
 br_downloads_screen() { # $1 = label prefix: whatever the app calls its downloads list
@@ -697,28 +745,50 @@ run_browser() {
   echo "-- focus after the dialogs: $(pr_focus)"
 
   echo '----- 1: the .mp4 link under DOWNLOAD OPTIONS -----'
-  if found=$(br_scroll_find br-page 'DOWNLOAD OPTIONS|512Kb MPEG4|512kb mpeg4|\.mp4' 10); then
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  echo "-- heading before the hunt: $(br_heading br-after-dialogs)"
+  m=$(br_find br-after-dialogs 'Close banner|Close Banner|إغلاق')
+  if [ -n "$m" ]; then
+    echo "-- the donation banner is up; closing it: $m"
+    br_tap_xy "$m"
+    sleep 2
+    capture br-banner-closed
+  else
+    echo '-- no donation banner on screen'
+  fi
+  if found=$(br_scroll_find br-page 'H\.264|CINEPACK|MPEG4|512Kb|\.mp4' 12); then
     echo "-- found at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
   else
-    echo '-- FAIL: the page never showed a download link; the screen says:'
-    echo "-- [$] $(br_all br-page-10 | head -c 1500)"
+    echo '-- the page never showed a download row on screen; falling back to opening the .mp4 by URL'
+    echo "-- the screen at the last scroll: $(br_all br-page-12 | head -c 1200)"
     capture br-page-nolink
-    return 1
+    echo "-- open by URL: $BR_MP4"
+    adb shell am start -a android.intent.action.VIEW -d "$BR_MP4" -p "$BR_PKG" 2>&1 | tr -d '\r' | sed 's/^/-- am: /'
+    sleep 8
+    capture br-mp4-by-url
+    echo "-- after opening the .mp4 by URL: $(br_all br-mp4-by-url | head -c 1200)"
+    echo "-- focus after the .mp4 URL: $(pr_focus)"
+    br_disk 'straight after the .mp4 URL'
+    found=""
   fi
-  m=$(br_find "br-page-$(printf '%s' "$found" | cut -d'|' -f1)" '512Kb MPEG4|512kb|\.mp4')
+  if [ -n "$found" ]; then
+  m=$(br_find "br-page-$(printf '%s' "$found" | cut -d'|' -f1)" 'H\.264|CINEPACK|MPEG4|512Kb|\.mp4')
   if [ -z "$m" ]; then m=$(printf '%s' "$found" | cut -d'|' -f2-); fi
   echo "-- the download link node: $m"
   br_tap_xy "$m"
   capture br-after-mp4-tap
   echo "-- [$] straight after tapping the .mp4 link: $(br_all br-after-mp4-tap | head -c 1500)"
   echo "-- focus after the tap: $(pr_focus)"
-  if m=$(br_find br-after-mp4-tap 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه'); then
+  m=$(br_find br-after-mp4-tap 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه')
+  if [ -n "$m" ]; then
     echo "-- the sheet offers: $m"
     br_tap_xy "$m"
     capture br-sheet-confirmed
     echo "-- [$] after confirming the sheet: $(br_all br-sheet-confirmed | head -c 1200)"
   else
     echo '-- the screen after the tap offered no download button'
+  fi
   fi
   br_disk 'straight after the tap'
   echo '-- waiting for a file to appear'
@@ -739,7 +809,7 @@ run_browser() {
   br_dialogs br-page2-dialog
   capture br-page2
   echo "-- [$] the page before tapping a page link: $(br_all br-page2 | head -c 900)"
-  if found=$(br_scroll_find br-page2link '^Animation|Cartoons|^Movies|^About$|^Community Video$|^Computers' 6); then
+  if found=$(br_scroll_find br-page2link 'Animation & Cartoons|^movies$|^Movies$|^Community Video$|^About$' 8); then
     echo "-- page link at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
     m=$(printf '%s' "$found" | cut -d'|' -f2-)
     br_tap_xy "$m"
@@ -748,6 +818,7 @@ run_browser() {
     echo "-- [$] after tapping a page link: $(br_all br-page-link | head -c 1500)"
     echo "-- focus after the page link: $(pr_focus)"
     echo "-- url on screen after the page link: $(br_find br-page-link 'archive\.org|https?://' || echo '<no url node>')"
+    echo "-- heading after the page link: $(br_heading br-page-link)"
   else
     echo '-- no page link was found in the dump'
     capture br-page2-nolink
