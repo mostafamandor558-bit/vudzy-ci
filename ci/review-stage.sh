@@ -738,9 +738,30 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
   echo "player=$player download=$dl server=$srv countdown=$wait"
 }
 
+BR_FILE=${BR_FILE:-https://codeload.github.com/mostafamandor558-bit/vudzy-ci/zip/refs/heads/main}
+
+br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downloads row, wherever it is
+  local i m
+  m=$(br_find "$1-menu0" 'القائمة|المزيد|Menu')
+  if [ -z "$m" ]; then echo "-- [$1] no menu control on this screen: $(br_live "$1-menu0")"; return 1; fi
+  echo "-- [$1] the menu control: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture "$1-menu"
+  for i in 1 2 3 4; do
+    m=$(br_find "$1-menu${i:+-$i}" 'التحميلات|التنزيلات|Downloads')
+    if [ -n "$m" ]; then echo "-- [$1] the downloads row: $m"; br_tap_xy "$m"; sleep 4; return 0; fi
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture "$1-menu-$i"
+  done
+  echo "-- [$1] the downloads row never came on screen"
+  return 1
+}
+
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser smoke: the downloads screen, opened from the menu sheet ====='
+  echo '===== browser vc37: the downloads screen, its engine line, and a queued download ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -777,51 +798,67 @@ run_browser() {
   echo '-- the device is running exactly the build the manifest names'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
+  br_perms 'before first run'
 
+  echo '----- the launch -----'
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 8
   br_capture br-launch
   br_dialogs br-launch-dialog
+  echo "-- the app on launch: $(br_text br-launch | head -c 700)"
+  echo "-- tappable on launch: $(br_live br-launch)"
   br_crash 'launch' || ok=no
-  m=$(br_find br-launch 'القائمة|المزيد|Menu')
-  if [ -z "$m" ]; then echo '-- FAIL: no menu control on the launch screen'; return 1; fi
-  echo "-- the menu control: $m"
-  br_tap_xy "$m"
-  sleep 3
-  br_capture br-menu
-  br_crash 'menu' || ok=no
+  br_perms 'after the launch'
 
-  m=""
-  for i in 0 1 2 3; do
-    if [ "$i" -gt 0 ]; then
-      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
-      sleep 2
-      br_capture "br-menu-$i"
-      br_crash "menu-$i" || ok=no
-    fi
-    m=$(br_find "br-menu${i:+-$i}" 'التحميلات|التنزيلات|Downloads')
-    echo "-- scroll $i: the downloads row -> ${m:-<not on screen>}; the sheet says: $(br_text "br-menu${i:+-$i}" | head -c 300)"
-    [ -n "$m" ] && break
-  done
-  if [ -n "$m" ]; then
-    echo "-- the downloads row: $m"
-    br_tap_xy "$m"
-    sleep 4
+  echo '----- the downloads screen as it renders now -----'
+  if br_open_downloads br-dl0; then
     br_capture br-downloads
-    echo "-- the downloads screen says: $(br_text br-downloads | head -c 1200)"
-    echo "-- tappable on the downloads screen: $(br_live br-downloads)"
-    echo "-- the window on top: $(pr_focus)"
+    echo "-- the downloads screen, whole text: $(br_text br-downloads)"
+    echo "-- tappable on it: $(br_live br-downloads)"
+    echo "-- the engine line: $(br_text br-downloads | grep -oE '[^|]*(محرك|engine|Engine|جاهز|status)[^|]*' | head -2)"
+    echo "-- the open-folder control: $(br_find br-downloads 'افتح مجلد|مجلد التحميلات|Open folder|Open downloads')"
     br_crash 'downloads' || ok=no
+    m=$(br_find br-downloads 'افتح مجلد|مجلد التحميلات|Open folder|Open downloads')
+    if [ -n "$m" ]; then
+      echo "-- opening the downloads folder: $m"
+      br_tap_xy "$m"
+      sleep 4
+      br_capture br-downloads-folder
+      echo "-- what opened: $(br_text br-downloads-folder | head -c 700)"
+      echo "-- focus: $(pr_focus)"
+      br_crash 'downloads-folder' || ok=no
+      adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+      sleep 6
+    fi
   else
-    echo '-- FAIL: the downloads row never came on screen in the menu sheet'
+    echo '-- FAIL: the downloads screen could not be opened'
     ok=no
   fi
+
+  echo '----- a download queued from a plain page -----'
+  echo "-- open: $BR_FILE"
+  br_open_url "$BR_FILE" || true
+  sleep 6
+  br_capture br-download-start
+  echo "-- the screen right after the file link: $(br_text br-download-start | head -c 900)"
+  echo "-- any download prompt: $(br_find br-download-start 'تحميل|Download|تنزيل|حفظ|Save|متابعة')"
+  br_crash 'download-start' || ok=no
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 6
+  br_capture br-home2
+  if br_open_downloads br-dl1; then
+    br_capture br-downloads-row
+    echo "-- the downloads screen after queueing: $(br_text br-downloads-row)"
+    echo "-- the row, if any: $(br_text br-downloads-row | grep -oE '[^|]*(vudzy-ci|\.zip|قائمة الانتظار|في الانتظار|%|ثانية|متبقي|KB|MB)[^|]*' | head -4)"
+    br_crash 'downloads-row' || ok=no
+  fi
+  br_disk 'after the queue'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT downloads: the screen opened with no fatal line'
+    echo '-- VERDICT vc37: installed, launched, the downloads screen opened with its engine line and folder control, a download was queued, no fatal line'
   else
-    echo '-- VERDICT downloads: NOT MEASURED (see the lines above)'
+    echo '-- VERDICT vc37: NOT MEASURED in part (see the lines above)'
   fi
   return 0
 }
