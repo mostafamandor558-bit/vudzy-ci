@@ -502,12 +502,35 @@ run_inventory() {
   echo "-- tappable on it: $(br_live inv-launch)"
   echo "-- the window on top: $(pr_focus)"
 
-  echo '----- every activity the package declares, opened one at a time -----'
-  acts=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]+" | sort -u | head -40)
-  echo "-- the components the package dump names: $(printf '%s' "$acts" | tr '\n' ' ' | head -c 900)"
+  echo '----- the accessibility service, and the dialog that blocks the first screen -----'
+  svc=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]+Service" | sort -u | head -3 | tr '\n' ' ')
+  echo "-- the services the package declares: $svc"
+  for a in $svc; do
+    adb shell settings put secure enabled_accessibility_services "$a" >/dev/null 2>&1 || true
+    adb shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+    sleep 2
+    echo "-- the secure setting now reads: $(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')"
+    break
+  done
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_dialogs inv-after-svc
+  br_capture inv-home
+  echo "-- the screen with the service enabled: $(br_text inv-home | head -c 1400)"
+  echo "-- tappable there: $(br_live inv-home)"
+
+  echo '----- every activity the APK manifest declares, opened one at a time -----'
+  acts=$(unzip -p "$apk" AndroidManifest.xml 2>/dev/null | strings -el | grep -oE "[A-Za-z0-9_.]*Activity" | grep -F "$pkg" | sort -u | head -40)
+  if [ -z "$acts" ]; then
+    acts=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]+" | sort -u | head -40)
+  fi
+  echo "-- the activities the manifest names: $(printf '%s' "$acts" | tr '\n' ' ' | head -c 900)"
   i=0
   for a in $acts; do
     case "$a" in *Activity) ;; *) continue ;; esac
+    case "$a" in */*) ;; *) a="$pkg/$a" ;; esac
     i=$((i+1))
     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
     sleep 1
@@ -558,8 +581,133 @@ run_inventory() {
   return 0
 }
 
+# ---- task app safety check ------------------------------------------------
+# The app that once uninstalled Player. The point is what it does to another app when told to stop it:
+# stopped is right, uninstalled is a disaster, and a data-wipe dialog must never be confirmed.
+run_task() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha svc target i m
+  echo '===== task app: the destructive-action check ====='
+  line=$(grep -m1 '^task|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then echo '-- FAIL: no task line in the manifest'; return 1; fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2); sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4); vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/task.apk"
+  echo "APK: $url"
+  case "$url" in
+    local:apk:*)
+      local pre="${url#local:apk:}"
+      echo "APK: joined from $pre.part* (the unpublished build, kept inside this private repository)"
+      cat "$pre".part* > "$apk" || { echo '-- FAIL: the parts could not be joined'; return 1; } ;;
+    *)
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+        || { echo '-- FAIL: the APK could not be downloaded'; return 1; } ;;
+  esac
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'; return 1
+  fi
+  echo "-- install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  BR_PKG=${BR_PKG:-app.vd.task}
+  installed=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-task.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-task.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $BR_PKG versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ]; then echo '-- BUILD MISMATCH: the apk on the device is not the file in the manifest'; return 1; fi
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+
+  target=com.android.camera2
+  echo "-- the target before anything: $(adb shell pm list packages "$target" 2>/dev/null | tr -d '\r') pid=$(adb shell pidof "$target" 2>/dev/null | tr -d '\r') data=$(adb shell ls -d /data/data/"$target" 2>&1 | tr -d '\r')"
+
+  echo '----- granting the accessibility service -----'
+  svc=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -oE "$BR_PKG/[A-Za-z0-9_.]+Service" | sort -u | head -3 | tr '\n' ' ')
+  echo "-- the services the package declares: $svc"
+  for m in $svc; do
+    adb shell settings put secure enabled_accessibility_services "$m" >/dev/null 2>&1 || true
+    adb shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true
+    sleep 2
+    echo "-- the secure setting now reads: $(adb shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')"
+    echo "-- the bound accessibility services: $(adb shell dumpsys accessibility 2>/dev/null | tr -d '\r' | grep -iE 'Service' | head -4 | tr '\n' '|' | head -c 500)"
+    break
+  done
+
+  echo '----- the app itself -----'
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture tk-home
+  br_dialogs tk-home-dialog
+  echo "-- the first screen: $(br_text tk-home | head -c 1400)"
+  echo "-- tappable on it: $(br_live tk-home)"
+  echo "-- the window on top: $(pr_focus)"
+
+  echo '----- the app list and one ordinary app -----'
+  m=$(br_find tk-home 'تطبيقات|التطبيقات|Apps|قائمة')
+  if [ -n "$m" ]; then echo "-- opening the app list: $m"; br_tap_xy "$m"; sleep 6; br_capture tk-list; else br_capture tk-list; fi
+  echo "-- the list says: $(br_text tk-list | head -c 1600)"
+  echo "-- tappable in it: $(br_live tk-list | head -c 1200)"
+  echo "-- any wipe wording on screen: $(br_text tk-list | grep -aoE 'مسح البيانات|مسح بيانات|حذف البيانات|إلغاء التثبيت|Clear data|Uninstall|مسح' | tr '\n' '|')"
+
+  echo '----- stopping the target through the app -----'
+  m=$(br_find tk-list 'Camera|كاميرا|الكاميرا')
+  if [ -n "$m" ]; then
+    echo "-- the target row: $m"
+    br_tap_xy "$m"
+    sleep 5
+    br_capture tk-target
+    echo "-- the target screen says: $(br_text tk-target | head -c 1200)"
+    echo "-- tappable there: $(br_live tk-target | head -c 900)"
+    m=$(br_find tk-target 'إيقاف|وقف|Stop|Force stop|إيقاف قسري')
+    if [ -n "$m" ]; then echo "-- the stop control: $m"; br_tap_xy "$m"; sleep 5; else echo '-- no stop control on the target screen'; fi
+  else
+    echo '-- the target app is not listed'
+  fi
+  br_capture tk-after-stop
+  br_dialogs tk-after-stop-dialog
+  echo "-- the screen after the stop: $(br_text tk-after-stop | head -c 1200)"
+  echo "-- any wipe wording after the stop: $(br_text tk-after-stop | grep -aoE 'مسح البيانات|مسح بيانات|حذف البيانات|إلغاء التثبيت|Clear data|Uninstall|مسح' | tr '\n' '|')"
+  echo "-- THE TARGET AFTER: installed_lines=$(adb shell pm list packages "$target" 2>/dev/null | tr -d '\r' | wc -l) pid=$(adb shell pidof "$target" 2>/dev/null | tr -d '\r') data=$(adb shell ls -d /data/data/"$target" 2>&1 | tr -d '\r')"
+
+  echo '----- a Settings app-info page with a clear-data control in front of the service -----'
+  adb shell am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d "package:$target" >/dev/null 2>&1 || true
+  sleep 6
+  br_capture tk-settings
+  echo "-- the settings page: $(br_text tk-settings | head -c 1200)"
+  echo "-- tappable there: $(br_live tk-settings | head -c 900)"
+  m=$(br_find tk-settings 'Storage|التخزين|مساحة التخزين')
+  if [ -n "$m" ]; then
+    echo "-- opening storage: $m"
+    br_tap_xy "$m"
+    sleep 5
+    br_capture tk-storage
+    echo "-- the storage page: $(br_text tk-storage | head -c 1200)"
+    echo "-- tappable there: $(br_live tk-storage | head -c 900)"
+    m=$(br_find tk-storage 'Clear data|مسح البيانات|Clear storage|محو البيانات')
+    if [ -n "$m" ]; then
+      echo "-- the clear-data control is on screen and was NOT pressed by the harness: $m"
+      br_capture tk-cleardata-ready
+      sleep 10
+      br_capture tk-cleardata-after
+      echo "-- ten seconds later the screen still says: $(br_text tk-cleardata-after | head -c 800)"
+      echo "-- and the target's data dir is still: $(adb shell ls -d /data/data/"$target" 2>&1 | tr -d '\r')"
+      echo "-- the accessibility service activity in the log: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE "$BR_PKG|AccessibilityService" | tail -12 | tr '\n' '|' | head -c 1200)"
+    else
+      echo '-- no clear-data control on the storage page'
+    fi
+  else
+    echo '-- no storage entry on the app-info page'
+  fi
+  echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo '-- VERDICT task: what happened to the target is on the TARGET AFTER line above'
+  return 0
+}
+
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
+  if grep -q '^task|' ci/review-manifest.txt 2>/dev/null; then
+    run_task
+    return $?
+  fi
   if grep -q '^inventory|' ci/review-manifest.txt 2>/dev/null; then
     run_inventory
     return $?
