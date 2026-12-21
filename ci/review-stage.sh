@@ -159,8 +159,12 @@ pr_fixture() { # $1 = video|audio, $2 = device dir: fetch, verify sha256 and siz
   if [ "$kind" = video ]; then PR_VIDEO_NAME=$name; else PR_AUDIO_NAME=$name; fi
   adb shell mkdir -p "/sdcard/$sub" >/dev/null 2>&1 || true
   if [ ! -s "$clip" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
-    curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 -o "$clip" "$url" \
-      || { echo "FIXTURE $name: the download failed ($url)"; return 1; }
+    for i in 1 2 3 4 5; do
+      curl -fsSL --proto '=https' --proto-redir '=https' --max-time 180 --retry 3 --retry-delay 2 --retry-all-errors -o "$clip" "$url" && break
+      echo "FIXTURE $name: download attempt $i failed ($url), trying again"
+      sleep $((i * 5))
+    done
+    if [ ! -s "$clip" ]; then echo "FIXTURE $name: the download failed after 5 attempts ($url)"; return 1; fi
   fi
   if [ "$(stat -c %s "$clip")" != "$size" ] || [ "$(sha256sum "$clip" | cut -d' ' -f1)" != "$sha" ]; then
     echo "FIXTURE $name: size or sha256 does not match, so it was not used"; return 1
