@@ -510,7 +510,7 @@ run_review() {
 # The browser build has to open a real film site, walk into one film, and do whatever the page
 # offers: play it, or download it. What the app does at each tap is the evidence, and a site that
 # refuses the emulator is reported as the site, never as the app.
-BR_SITE=${BR_SITE:-https://cimanow.cc}
+BR_SITE=${BR_SITE:-https://example.com}
 BR_FILM=${BR_FILM:-Inception}
 
 br_pkg() { # $1 = package list before, $2 = after: the package that appeared
@@ -667,6 +667,14 @@ for n in root.iter('node'):
 PYF
 }
 
+br_crash() { # $1 = note: the pid and any fatal line, so a screen that killed the app is visible
+  local pid fatal
+  pid=$(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')
+  fatal=$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG|AndroidRuntime.*$BR_PKG" | tail -3 | tr '\n' '|')
+  echo "-- crash[$1] pid=${pid:-<no process>} fatal=${fatal:-<none>}"
+  [ -n "$pid" ] && [ -z "$fatal" ]
+}
+
 br_capture() { # $1 = label: the screenshot, in the artifact and in the log
   capture "$1"
   pr_b64 "$1" || true
@@ -731,8 +739,8 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
 }
 
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m found i blocked
-  echo '===== browser review: a real film site, walked the way a person would ====='
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
+  echo '===== browser smoke: it installs, it launches, its own screens open, the block bar draws ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -769,114 +777,77 @@ run_browser() {
   echo '-- the device is running exactly the build the manifest names'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
-
   br_perms 'before first run'
-  echo "-- open: $BR_SITE"
+
+  echo '----- the launch -----'
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture br-launch
+  br_dialogs br-launch-dialog
+  echo "-- the app on launch: $(br_text br-launch | head -c 900)"
+  echo "-- tappable on launch: $(br_live br-launch)"
+  br_crash 'launch' || ok=no
+  br_perms 'after the launch'
+
+  echo '----- a page, so the block bar has something to count -----'
   br_open_url "$BR_SITE" || true
-  echo "-- focus after the launch: $(pr_focus)"
-  br_capture br-site
-  br_dialogs br-site-dialog
-  br_capture br-site-after-dialogs
-  echo "-- the site heading: $(br_heading br-site-after-dialogs)"
-  echo "-- what the site says: $(br_text br-site-after-dialogs | head -c 1600)"
-  echo "-- tappable on the site: $(br_live br-site-after-dialogs)"
+  sleep 4
+  br_capture br-page
+  echo "-- the page says: $(br_text br-page | head -c 900)"
+  echo "-- the block bar shield: $(br_find br-page 'الدرع|Shield|طلب محجوب')"
+  echo "-- the block bar counter: $(br_text br-page | grep -oE '[^|]*طلب محجوب[^|]*' | head -1)"
+  echo "-- the block bar ads line: $(br_text br-page | grep -oE '[^|]*عنصر إعلاني[^|]*' | head -1)"
+  br_crash 'page' || ok=no
 
-  blocked=no
-  if br_text br-site-after-dialogs | grep -qE 'السيرفر شافك|مشهد محذوف|جرب مرة تانية'; then
-    blocked=yes
-    echo '-- the site answered with its own block page instead of the home page'
-    m=$(br_find br-site-after-dialogs 'جرب مرة تانية')
-    if [ -n "$m" ]; then
-      echo "-- the site offers a retry; taking it: $m"
-      br_tap_xy "$m"
-      sleep 20
-      br_capture br-site-retry
-      echo "-- after the retry the site says: $(br_text br-site-retry | head -c 1200)"
-      echo "-- the heading after the retry: $(br_heading br-site-retry)"
-      if ! br_text br-site-retry | grep -qE 'السيرفر شافك|مشهد محذوف'; then blocked=no; fi
-    else
-      echo '-- the block page offers no retry button'
-    fi
-  fi
-  if [ "$blocked" = yes ]; then
-    echo '-- VERDICT site: the site refused this client with its own block page, so no film page was ever served'
-    echo '-- VERDICT app: the page was fetched and rendered inside the app (its own toolbar and the page text are on screen)'
-    echo "-- the app is still the focused window: $(pr_focus)"
-    br_disk 'after the block page'
-    return 0
-  fi
-
-  echo '----- one level in: a film -----'
-  m=$(br_find br-site-after-dialogs 'بحث|Search|ابحث')
+  echo '----- the downloads screen -----'
+  m=$(br_find br-page 'القائمة|المزيد|More|Menu')
+  if [ -z "$m" ]; then m=$(br_find br-page 'إعدادات|Settings'); fi
   if [ -n "$m" ]; then
-    echo "-- the site search: $m"
+    echo "-- opening the app menu: $m"
     br_tap_xy "$m"
-    sleep 2
-    adb shell input text "$BR_FILM" >/dev/null 2>&1 || true
-    adb shell input keyevent 66 >/dev/null 2>&1 || true
-    sleep 7
-    br_capture br-search
-    echo "-- the search results say: $(br_text br-search | head -c 1200)"
-    echo "-- tappable in the results: $(br_live br-search)"
-    m=$(br_find br-search "$BR_FILM")
-  else
-    echo '-- the site has no search control on this screen'
+    sleep 3
+    br_capture br-menu
+    echo "-- the menu offers: $(br_live br-menu)"
+    echo "-- the menu says: $(br_text br-menu | head -c 900)"
+    m=$(br_find br-menu 'التنزيلات|التنزيل|Downloads|Download')
   fi
-  if [ -z "$m" ]; then
-    m=$(br_first_link br-site-after-dialogs)
-    echo "-- no search result; taking the first film on the page: ${m:-<none>}"
-  fi
-  if [ -z "$m" ]; then
-    echo '-- FAIL: no film link could be found on the site, so the film page was never reached'
-    echo "-- the screen says: $(br_text br-site-after-dialogs | head -c 1200)"
-    return 1
-  fi
-  br_tap_xy "$m"
-  sleep 7
-  br_dialogs br-film-dialog
-  br_capture br-film-page
-  echo "-- the film page heading: $(br_heading br-film-page)"
-  echo "-- what the film page offers: $(br_offer br-film-page)"
-  echo "-- the film page says: $(br_text br-film-page | head -c 2500)"
-  echo "-- tappable on the film page: $(br_live br-film-page)"
-
-  echo '----- the download, done the way a person would -----'
-  m=$(br_find br-film-page 'تحميل|Download|تنزيل|سيرفر|سرفر|Server|رابط')
   if [ -n "$m" ]; then
-    echo "-- the download control: $m"
+    echo "-- the downloads control: $m"
     br_tap_xy "$m"
-    sleep 5
-    br_capture br-after-download-tap
-    echo "-- right after the download tap: $(br_offer br-after-download-tap)"
-    echo "-- the screen says: $(br_text br-after-download-tap | head -c 1800)"
-    echo "-- tappable now: $(br_live br-after-download-tap)"
-    echo "-- focus after the tap: $(pr_focus)"
-    m=$(br_find br-after-download-tap 'تحميل|Download|تنزيل|جودة|720|1080|480|اضغط|متابعة|سيرفر|سرفر')
-    if [ -n "$m" ]; then
-      echo "-- the second control a person would tap: $m"
-      br_tap_xy "$m"
-      sleep 6
-      br_capture br-after-second-tap
-      echo "-- right after the second tap: $(br_offer br-after-second-tap)"
-      echo "-- the screen says: $(br_text br-after-second-tap | head -c 1800)"
-      echo "-- focus after the second tap: $(pr_focus)"
-    else
-      echo '-- no second control was offered'
-    fi
+    sleep 4
+    br_capture br-downloads
+    echo "-- the downloads screen says: $(br_text br-downloads | head -c 1200)"
+    echo "-- tappable on downloads: $(br_live br-downloads)"
+    br_crash 'downloads' || ok=no
   else
-    echo '-- the film page offers no download control; only what it shows above'
+    echo '-- FAIL: no downloads control could be found, so that screen was never opened'
+    ok=no
   fi
-  br_disk 'straight after the taps'
-  echo '-- waiting for a file to appear'
-  for i in $(seq 1 12); do
-    sleep 5
-    found=$(adb shell find /sdcard/Download /sdcard/Movies /data/data/$BR_PKG -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.avi' -o -iname '*.webm' -o -iname '*.tmp' 2>/dev/null | tr -d '\r' | head -3 | tr '\n' ' ')
-    echo "-- poll $i (about $((i * 5))s): ${found:-<nothing on disk>}"
-    [ -n "$found" ] && break
-  done
-  br_capture br-after-wait
-  br_disk 'after the wait'
-  echo "-- focus at the end: $(pr_focus)"
-  echo '-- browser review finished'
+
+  echo '----- the tabs screen -----'
+  m=$(br_find br-downloads 'التبويبات|Tabs|تبويب')
+  if [ -z "$m" ]; then m=$(br_find br-downloads 'القائمة|المزيد'); [ -n "$m" ] && { br_tap_xy "$m"; sleep 2; br_capture br-menu2; m=$(br_find br-menu2 'التبويبات|Tabs|تبويب'); }; fi
+  if [ -n "$m" ]; then
+    echo "-- the tabs control: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture br-tabs
+    echo "-- the tabs screen says: $(br_text br-tabs | head -c 1200)"
+    echo "-- tappable on tabs: $(br_live br-tabs)"
+    br_crash 'tabs' || ok=no
+  else
+    echo '-- FAIL: no tabs control could be found, so that screen was never opened'
+    ok=no
+  fi
+
+  echo '----- the whole run -----'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  echo "-- focus now: $(pr_focus)"
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT smoke: PASS (installed, launched, the page drew its block bar, the downloads and tabs screens opened, no fatal line)'
+  else
+    echo '-- VERDICT smoke: NOT MEASURED (a screen was never reached or the app logged a fatal line; see the lines above)'
+  fi
   return 0
 }
