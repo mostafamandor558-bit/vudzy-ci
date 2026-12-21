@@ -1,3 +1,3 @@
 player|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-vc248/VudzyPlayer-1.26.87-vc248-530b8ca5.apk|f880d16e2497492d5bb543a9b5f958426aafb56d6e66aecbeb0b1b6a7f4964d2|12331384|248
-browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc34/VudzyBrowser-1.0.33-vc34-signed.apk|fae6f16c039375f0a294ebdce26f44452998bb2e33b13448f14f82045c141c10|76974127|34
+browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc35/VudzyBrowser-vc35-1.0.34-signed.apk|e03f12d26167d3a7e707e076e263a47bfa2b89168886be24d35dfd9696b54ebc|76974131|35
 fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
