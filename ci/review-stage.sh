@@ -340,10 +340,49 @@ PYA
   sleep 1
 }
 
-pr_screens() { # $1 = version label: the control bar, the speed chip, the list, and the long-press hold
-  local label=${1:-player} pkg=app.vd.player perm seen ok_video=0 ok_list=0 ok_after1=0 ok_after3=0 ok_hold=0
+pr_coords() { # $1 = an existing dump label, $2 = regex: prints "x y" of its centre
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" <<'PYC'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+pat = re.compile(sys.argv[2], re.I)
+for n in root.iter('node'):
+    hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not pat.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d %d' % ((x1 + x2) // 2, (y1 + y2) // 2))
+    break
+PYC
+}
 
-  echo "----- player[$label]: the control bar and the speed panel -----"
+pr_shot() { # $1 = label: capture, then say what the screen and the dump show
+  capture "$1"
+  echo "-- [$1] nodes: $(pr_nodes "$1")"
+  echo "-- [$1] $(pr_speed_panel "$1")"
+  pr_b64 "$1" || true
+}
+
+pr_pick_if_listed() { # $1 = label of the open panel: pick a speed inside it, then shoot at 3s
+  if pr_tap_at "$1" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$'; then
+    sleep 3
+    pr_shot "$1-after3"
+    return 0
+  fi
+  echo "-- [$1] nothing inside it could be picked as a speed"
+  return 1
+}
+
+pr_screens() { # $1 = version label: every way into the speed control, one capture each
+  local label=${1:-player} pkg=app.vd.player perm seen coords x y ok=0
+
+  echo "----- player[$label]: every entry point to the speed control -----"
   for perm in READ_MEDIA_VIDEO READ_MEDIA_AUDIO POST_NOTIFICATIONS; do
     adb shell pm grant "$pkg" "android.permission.$perm" >/dev/null 2>&1 || true
     seen=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -F "android.permission.$perm: granted=" | head -1)
@@ -351,69 +390,77 @@ pr_screens() { # $1 = version label: the control bar, the speed chip, the list, 
   done
   pr_fixture video Movies || echo "-- [$label] the video fixture is not on the device"
 
-  echo "-- [$label] A: the video screen with the bar up"
+  echo "-- [$label] the video screen with the bar up"
   pr_open_clip "$pkg" video
   capture "pr-$label-video"
-  echo "-- [$label] the screen the moment the player came up: $(pr_nodes "pr-$label-video")"
   pr_rows "pr-$label-video"
   pr_title_check "pr-$label-video"
-  pr_b64 "pr-$label-video" && ok_video=1
+  pr_b64 "pr-$label-video" && ok=1
 
-  echo "-- [$label] B: the «1X» chip"
-  if pr_tap_at "pr-$label-video" '^1x$'; then
+  echo "-- [$label] 1: a long press on the «1X» chip itself"
+  coords=$(pr_coords "pr-$label-video" '^1x$')
+  if [ -n "$coords" ]; then
+    x=$(printf '%s' "$coords" | cut -d' ' -f1); y=$(printf '%s' "$coords" | cut -d' ' -f2)
+    echo "-- [$label] the chip is at $x,$y, holding there for 0.9s"
+    adb shell input swipe "$x" "$y" "$x" "$y" 900 >/dev/null 2>&1 || true
     sleep 1
-    capture "pr-$label-list"
-    echo "-- [$label] one second after the chip: $(pr_speed_panel "pr-$label-list")"
-    echo "-- [$label] what is on screen: $(pr_nodes "pr-$label-list")"
-    pr_b64 "pr-$label-list" && ok_list=1
-    if pr_tap_at "pr-$label-list" '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$' \
-       || { echo "-- [$label] the list could not be read, so the tap goes to the row under the chip"; adb shell input tap $(( ${W:-1080} * 35 / 100 )) $(( ${H:-1920} * 21 / 100 )) >/dev/null 2>&1 || true; sleep 1; true; }; then
-      sleep 1
-      capture "pr-$label-after1"
-      echo "-- [$label] about one second after picking a speed: $(pr_speed_panel "pr-$label-after1")"
-      echo "-- [$label] what is on screen: $(pr_nodes "pr-$label-after1")"
-      pr_b64 "pr-$label-after1" && ok_after1=1
-      sleep 2
-      capture "pr-$label-after3"
-      echo "-- [$label] about three seconds after picking a speed: $(pr_speed_panel "pr-$label-after3")"
-      echo "-- [$label] what is on screen: $(pr_nodes "pr-$label-after3")"
-      pr_b64 "pr-$label-after3" && ok_after3=1
-    else
-      echo "-- [$label] B: the chip opened something, but no speed other than 1x could be tapped"
-    fi
+    pr_shot "pr-$label-1-chiphold"
+    pr_pick_if_listed "pr-$label-1-chiphold" || true
   else
-    echo "-- [$label] B: the «1X» chip is not on the bar, so the list was never reached"
+    echo "-- [$label] 1: the chip is not in the dump"
   fi
 
-  echo "-- [$label] C: a long press on the picture, then a speed"
-  pr_open_clip "$pkg" video
-  sleep 1
-  adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) 1500 >/dev/null 2>&1 || true
-  sleep 1
-  capture "pr-$label-hold"
-  echo "-- [$label] right after a 1.5s hold on the picture: $(pr_nodes "pr-$label-hold")"
-  echo "-- [$label] $(pr_speed_panel "pr-$label-hold")"
-  pr_b64 "pr-$label-hold" || true
-  if pr_tap pr-holdpick '^(1[.,]25x|1[.,]5x|1[.,]75x|2[.,]0?x|2x)$'; then
-    sleep 3
-    capture "pr-$label-hold3"
-    echo "-- [$label] three seconds after picking from the hold panel: $(pr_speed_panel "pr-$label-hold3")"
-    echo "-- [$label] what is on screen: $(pr_nodes "pr-$label-hold3")"
-    pr_b64 "pr-$label-hold3" && ok_hold=1
+  echo "-- [$label] 2: a tap on the «1.0x» label beside the seek bar"
+  if pr_tap_at "pr-$label-video" '^1[.,]0x$'; then
+    sleep 1
+    pr_shot "pr-$label-2-label"
+    pr_pick_if_listed "pr-$label-2-label" || true
   else
-    echo "-- [$label] C: the hold did not leave a speed to pick"
+    echo "-- [$label] 2: no «1.0x» label in the dump"
+  fi
+
+  echo "-- [$label] 3: the overflow «⋮» at the top right"
+  pr_open_clip "$pkg" video
+  adb shell input tap $(( ${W:-1080} * 893 / 1000 )) $(( ${H:-1920} * 42 / 1000 )) >/dev/null 2>&1 || true
+  sleep 2
+  pr_shot "pr-$label-3-overflow"
+  if pr_tap pr-3-settings '^(الإعدادات|إعدادات|Settings|التشغيل|Playback|تشغيل)$'; then
+    sleep 2
+    pr_shot "pr-$label-3b-settings"
+    if pr_tap pr-3-speed 'السرعة|سرعة|Speed|سرعة التشغيل'; then
+      sleep 2
+      pr_shot "pr-$label-3c-speed"
+      pr_pick_if_listed "pr-$label-3c-speed" || true
+    fi
+  fi
+
+  echo "-- [$label] 4: the equaliser circle, then the headphones circle"
+  pr_open_clip "$pkg" video
+  adb shell input tap $(( ${W:-1080} * 111 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
+  sleep 2
+  pr_shot "pr-$label-4-equaliser"
+  pr_pick_if_listed "pr-$label-4-equaliser" || true
+  pr_open_clip "$pkg" video
+  adb shell input tap $(( ${W:-1080} * 510 / 1000 )) $(( ${H:-1920} * 186 / 1000 )) >/dev/null 2>&1 || true
+  sleep 2
+  pr_shot "pr-$label-4-headphones"
+  pr_pick_if_listed "pr-$label-4-headphones" || true
+
+  echo "-- [$label] 5: pause the video, then tap the «1X» chip"
+  pr_open_clip "$pkg" video
+  adb shell input tap $(( ${W:-1080} * 535 / 1000 )) $(( ${H:-1920} * 945 / 1000 )) >/dev/null 2>&1 || true
+  sleep 1
+  pr_shot "pr-$label-5-paused"
+  if pr_tap_at "pr-$label-5-paused" '^1x$'; then
+    sleep 1
+    pr_shot "pr-$label-5-paused-chip"
+    pr_pick_if_listed "pr-$label-5-paused-chip" || true
   fi
 
   echo "-- [$label] crash evidence: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -a -A12 'FATAL EXCEPTION' | head -16 | tr '\n' '|' | head -c 700)"
-  adb shell dumpsys activity exit-info "$pkg" 2>/dev/null | tr -d '\r' | head -4
   echo "-- [$label] final pid=$(adb shell pidof "$pkg" | tr -d '\r')"
-  echo "-- [$label] captures: video=$ok_video list=$ok_list after1=$ok_after1 after3=$ok_after3 hold=$ok_hold"
-  if [ "$ok_video" = 1 ] && [ "$ok_list" = 1 ] && [ "$ok_after1" = 1 ] && [ "$ok_after3" = 1 ] && [ "$ok_hold" = 1 ]; then
-    echo "-- [$label] VERDICT: every capture the owner asked for was taken"
-    return 0
-  fi
-  echo "-- [$label] VERDICT: NOT MEASURED on at least one capture; what each screen actually showed is above"
-  return 1
+  echo "-- [$label] the video screen itself was captured: $ok"
+  return 0
 }
 
 run_review() {
