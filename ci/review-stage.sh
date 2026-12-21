@@ -702,8 +702,181 @@ run_task() {
   return 0
 }
 
+# ---- tv app: the first build ----------------------------------------------
+# Six flows the owner named. Each is driven by the labels on the screen; when a label is missing the
+# step says so and moves on, so a missing control is visible instead of being guessed at.
+run_tv() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=com.vudzy.tv i m m2
+  echo '===== tv app: the six flows ====='
+  line=$(grep -m1 '^tv|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then echo '-- FAIL: no tv line in the manifest'; return 1; fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2); sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4); vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/tv.apk"
+  echo "APK: $url"
+  case "$url" in
+    local:apk:*) local pre="${url#local:apk:}"; cat "$pre".part* > "$apk" || { echo '-- FAIL: the parts could not be joined'; return 1; } ;;
+    *) curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 600 -o "$apk" "$url" || { echo '-- FAIL: the APK could not be downloaded'; return 1; } ;;
+  esac
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'; return 1
+  fi
+  echo "-- install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-tv.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-tv.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'; return 1
+  fi
+  BR_PKG=$pkg
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  adb logcat -b all -c >/dev/null 2>&1 || true
+
+  echo '----- 1: the home screen -----'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture tv-home
+  br_dialogs tv-home-dialog
+  echo "-- the home says: $(br_text tv-home | head -c 1500)"
+  echo "-- tappable on it: $(br_live tv-home)"
+  echo "-- the window on top: $(pr_focus)"
+  echo "-- every fatal so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -acE 'FATAL EXCEPTION')"
+
+  echo '----- 2: each of the four cards opens its list -----'
+  i=0
+  for m in 'شوفتهم أفلام' 'شوفتهم مسلسلات' 'عايز أشوفهم أفلام' 'عايز أشوفهم مسلسلات'; do
+    i=$((i+1))
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 2
+    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+    sleep 7
+    br_capture "tv-card$i-before"
+    m2=$(br_find "tv-card$i-before" "$m")
+    if [ -z "$m2" ]; then echo "-- card $i «$m» is not on the home screen"; continue; fi
+    echo "-- card $i «$m»: $m2"
+    br_tap_xy "$m2"
+    sleep 3
+    br_capture "tv-card$i-list"
+    echo "-- the list for «$m» says: $(br_text "tv-card$i-list" | head -c 900)"
+    echo "-- tappable there: $(br_live "tv-card$i-list" | head -c 700)"
+    echo "-- the search control on it: $(br_text "tv-card$i-list" | grep -aoE 'بحث|ابحث|Search' | head -2 | tr '\n' '|')"
+  done
+
+  echo '----- 3: search Breaking Bad, seasons, episodes, two ticked -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 7
+  br_capture tv-search-open
+  m=$(br_find tv-search-open 'بحث|ابحث|Search')
+  if [ -n "$m" ]; then echo "-- the search control: $m"; br_tap_xy "$m"; sleep 3; else echo '-- no search control on the home'; fi
+  br_capture tv-search-field
+  echo "-- the search screen: $(br_text tv-search-field | head -c 800)"
+  echo "-- tappable there: $(br_live tv-search-field | head -c 700)"
+  adb shell input text 'Breaking%sBad' >/dev/null 2>&1 || true
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 6
+  br_capture tv-search-result
+  echo "-- the result screen: $(br_text tv-search-result | head -c 1200)"
+  echo "-- tappable there: $(br_live tv-search-result | head -c 900)"
+  m=$(br_find tv-search-result 'Breaking|Bad')
+  if [ -n "$m" ]; then
+    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 6
+    br_capture tv-series
+    echo "-- the series screen: $(br_text tv-series | head -c 1400)"
+    echo "-- tappable there: $(br_live tv-series | head -c 1000)"
+    m=$(br_find tv-series 'الموسم|مواسم|Seasons')
+    if [ -n "$m" ]; then echo "-- the seasons: $m"; br_tap_xy "$m"; sleep 5; br_capture tv-seasons; echo "-- the season screen: $(br_text tv-seasons | head -c 1400)"; echo "-- tappable: $(br_live tv-seasons | head -c 1000)"; fi
+  else
+    echo '-- the series result is not on the screen'
+  fi
+
+  echo '----- 4: Inception with no key, then The Godfather -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 7
+  m=$(br_find tv-search-open 'بحث|ابحث|Search')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
+  adb shell input text 'Inception' >/dev/null 2>&1 || true
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 6
+  br_capture tv-inception
+  echo "-- the Inception search says: $(br_text tv-inception | head -c 1200)"
+  echo "-- the wording for an unknown: $(br_text tv-inception | grep -aoE 'مش متأكد|غير متأكد|مش معروف' | tr '\n' '|')"
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 7
+  m=$(br_find tv-search-open 'بحث|ابحث|Search')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; }
+  adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 6
+  br_capture tv-godfather
+  echo "-- the Godfather search says: $(br_text tv-godfather | head -c 1400)"
+  echo "-- tappable there: $(br_live tv-godfather | head -c 900)"
+
+  echo '----- 5: settings -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 7
+  m=$(br_find tv-home 'الإعدادات|إعدادات|Settings')
+  if [ -n "$m" ]; then echo "-- settings: $m"; br_tap_xy "$m"; sleep 4; else echo '-- no settings control on the home'; fi
+  br_capture tv-settings
+  echo "-- the settings screen: $(br_text tv-settings | head -c 1400)"
+  echo "-- tappable there: $(br_live tv-settings | head -c 900)"
+  echo "-- the update wording: $(br_text tv-settings | grep -aoE 'مفيش تحديث[^|]{0,30}|تحديث متاح' | tr '\n' '|')"
+  m=$(br_find tv-settings 'شارك التطبيق|شارك|Share')
+  if [ -n "$m" ]; then
+    echo "-- the share control: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture tv-share
+    echo "-- after the share tap the window is: $(pr_focus)"
+    echo "-- the share sheet says: $(br_text tv-share | head -c 900)"
+  else
+    echo '-- no share control on the settings screen'
+  fi
+
+  echo '----- 6: long-press an item in a list -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 7
+  m=$(br_find tv-home 'شوفتهم أفلام')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 4; }
+  br_capture tv-lists
+  echo "-- the list: $(br_text tv-lists | head -c 900)"
+  echo "-- tappable in it: $(br_live tv-lists | head -c 900)"
+  m=$(br_live tv-lists | tr ';' '\n' | head -1)
+  if [ -n "$m" ]; then
+    echo "-- long-pressing the first row: $m"
+    br_longpress "$m"
+    sleep 3
+    br_capture tv-hold
+    echo "-- after the long press: $(br_text tv-hold | head -c 1200)"
+    echo "-- tappable after it: $(br_live tv-hold | head -c 900)"
+  fi
+
+  echo "-- the fatal block, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  echo '-- VERDICT tv: each flow is on its own section above'
+  return 0
+}
+
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
+  if grep -q '^tv|' ci/review-manifest.txt 2>/dev/null; then
+    run_tv
+    return $?
+  fi
   if grep -q '^task|' ci/review-manifest.txt 2>/dev/null; then
     run_task
     return $?
@@ -1235,7 +1408,12 @@ run_browser() {
   # down with it (exit-info reason=12 DEPENDENCY DIED), which kills the app mid-download. The provider
   # is disabled so the app never binds to it and falls back to the system fonts.
   echo "-- the GMS fonts provider: $(adb shell pm disable-user --user 0 com.google.android.gms/.fonts.provider.FontsProvider 2>&1 | tr -d '\r' | head -2 | tr '\n' '|')"
-  echo "-- the provider row afterwards: $(adb shell dumpsys package com.google.android.gms 2>/dev/null | tr -d '\r' | grep -A2 'fonts.provider.FontsProvider' | head -4 | tr '\n' '|' | head -c 400)"
+  # The provider cannot be disabled on its own on this image (pm reports it still enabled), and the
+  # emulator's GMS persistent process dies under load, taking every client of that provider with it
+  # (exit-info reason=12 DEPENDENCY DIED). With the whole package disabled the app cannot bind to the
+  # provider at all, so the kill cannot reach it. The WebView is a separate package and is untouched.
+  echo "-- the whole GMS package: $(adb shell pm disable-user --user 0 com.google.android.gms 2>&1 | tr -d '\r' | head -2 | tr '\n' '|')"
+  echo "-- GMS now: $(adb shell dumpsys package com.google.android.gms 2>/dev/null | tr -d '\r' | grep -m1 -E 'enabled=' | head -1)"
   adb shell am force-stop com.google.android.gms >/dev/null 2>&1 || true
   sleep 3
 
