@@ -811,7 +811,7 @@ br_open_downloads() { # $1 = label prefix: the downloads screen, already up or r
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA
-  echo '===== browser vc38: the 100MB download that killed vc37, with the downloads screen kept open ====='
+  echo '===== browser review: the 100MB download with the downloads screen kept open and the notification prompt left unanswered ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -855,7 +855,7 @@ run_browser() {
   br_dialogs br-launch-dialog
   br_crash 'launch' || ok=no
 
-  echo '----- the 100MB download: the notification prompt left up, then the permission granted -----'
+  echo '----- the 100MB download: the notification prompt left unanswered -----'
   echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
   adb shell pm revoke "$BR_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
   echo "-- POST_NOTIFICATIONS at the start: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
@@ -875,27 +875,36 @@ run_browser() {
   br_capture br-after-start
   echo "-- the screen right after starting: $(br_text br-after-start | head -c 500)"
 
-  echo '----- phase A: the prompt left unanswered, the downloads screen kept open -----'
-  for i in 1 2 3 4 5 6; do
+  echo '----- phase A: the prompt left exactly as it is, the downloads screen kept open -----'
+  for i in 1 2 3 4 5 6 7 8 9; do
     sleep 10
     br_capture "br-dlA-$i"
-    echo "-- A $((i * 10))s: $(br_text "br-dlA-$i" | head -c 700)"
+    echo "-- A $((i * 10))s: $(br_text "br-dlA-$i" | head -c 800)"
     echo "-- A $((i * 10))s process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
     br_crash "dlA-$i" || ok=no
     sz=$(br_files)
     echo "-- A $((i * 10))s files on disk: ${sz:-<none>}"
     case "$sz" in *=*) gotA=yes ;; esac
+    case "$sz" in *104857600*) echo '-- the download finished while the prompt was still unanswered'; break ;; esac
   done
+  echo "-- A end media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
 
-  echo '----- phase B: POST_NOTIFICATIONS granted, the same queued item -----'
-  echo "-- grant: $(adb shell pm grant "$BR_PKG" android.permission.POST_NOTIFICATIONS 2>&1 | tr -d '\r')"
-  echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo '----- phase B: answering Allow, then the notification -----'
   dump_fresh br-dlB-0 >/dev/null 2>&1 || true
   m=$(br_find br-dlB-0 '^Allow$|^السماح$')
-  if [ -n "$m" ]; then echo "-- answering the prompt: $m"; br_tap_xy "$m"; sleep 3; fi
-  br_capture br-dlB-start
-  echo "-- the screen after granting: $(br_text br-dlB-start | head -c 500)"
-  for i in 1 2 3 4 5 6 7 8 9; do
+  if [ -n "$m" ]; then
+    echo "-- answering the prompt: $m"
+    br_tap_xy "$m"
+    sleep 8
+  else
+    echo '-- the prompt was no longer on screen, so Allow could not be answered'
+  fi
+  br_capture br-dlB-allow
+  echo "-- the screen after Allow: $(br_text br-dlB-allow | head -c 600)"
+  echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo "-- notifications from the app: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
+  echo "-- the notification says: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -A14 "pkg=$BR_PKG" | grep -E 'android.title=|android.text=|android.progress=' | head -8 | tr '\n' '|' | head -c 700)"
+  for i in 1 2 3 4 5 6; do
     sleep 10
     br_capture "br-dlB-$i"
     echo "-- B $((i * 10))s: $(br_text "br-dlB-$i" | head -c 700)"
@@ -904,7 +913,7 @@ run_browser() {
     sz=$(br_files)
     echo "-- B $((i * 10))s files on disk: ${sz:-<none>}"
     case "$sz" in *=*) got=yes ;; esac
-    case "$sz" in *104857600*) echo '-- the download finished while the screen was open'; break ;; esac
+    case "$sz" in *104857600*) echo '-- the download finished after Allow'; break ;; esac
   done
   echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
@@ -912,18 +921,17 @@ run_browser() {
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
   echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   if [ "${gotA:-no}" = yes ]; then
-    echo '-- the download moved with the prompt still up, so POST_NOTIFICATIONS is not what gates the queue'
+    echo "-- PROVEN vc${vc}: the 100MB download moved with the notification prompt still sitting unanswered, so the prompt no longer gates the queue"
   elif [ "${got:-no}" = yes ]; then
-    echo '-- FINDING: with POST_NOTIFICATIONS denied the queue stayed put with zero bytes; once granted the same item started moving'
-  fi
-  if [ "${got:-no}" != yes ]; then
-    echo '-- NOT MEASURED: no byte ever reached the disk even with POST_NOTIFICATIONS granted, so the downloads screen was never open on a running transfer and the vc37 crash was not exercised'
+    echo "-- the download only moved after Allow, so the notification prompt still gates the queue in vc${vc}"
+  else
+    echo "-- NOT MEASURED: no byte reached the disk in either phase, so the download never ran and the vc37 crash was not exercised"
     ok=no
   fi
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT vc38: the downloads screen stayed open through a running 100MB download with no fatal line'
+    echo "-- VERDICT browser vc${vc}: the downloads screen stayed open through a running 100MB download with no fatal line"
   else
-    echo '-- VERDICT vc38: NOT MEASURED in part (see the lines above)'
+    echo "-- VERDICT browser vc${vc}: NOT MEASURED in part (see the lines above)"
   fi
   return 0
 }
