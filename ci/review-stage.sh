@@ -1007,7 +1007,18 @@ run_tv() {
   if [ -n "$m" ]; then
     br_tap_xy "$m"; sleep 3
     adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true; sleep 2
-    adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10
+    adb logcat -c >/dev/null 2>&1 || true
+    t0=$(date +%s%N)
+    adb shell input keyevent 66 >/dev/null 2>&1 || true
+    i=0
+    while [ "$i" -lt 24 ]; do
+      i=$((i+1)); sleep 1
+      dump_fresh tv-gf-timed >/dev/null 2>&1 || true
+      case "$(br_text tv-gf-timed)" in *نتيجة*|*فيلم*|*مسلسل*) break ;; esac
+    done
+    t1=$(date +%s%N)
+    echo "-- TIMED: the Godfather search painted in $(( (t1 - t0) / 1000000 )) ms after the enter key, measured by polling the dump once a second so the number is good to about a second"
+    echo "-- the app's own lines while the search ran: $(adb logcat -d -v time 2>/dev/null | tr -d '\r' | grep -a "$pkg" | tail -30 | tr '\n' '|' | head -c 2000)"
   fi
   br_capture tv-gf-search
   echo "-- the Godfather search says: $(br_text tv-gf-search | head -c 1600)"
