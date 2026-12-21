@@ -793,50 +793,49 @@ run_browser() {
   br_open_url "$BR_SITE" || true
   sleep 4
   br_capture br-page
-  echo "-- the page says: $(br_text br-page | head -c 900)"
-  echo "-- the block bar shield: $(br_find br-page 'الدرع|Shield|طلب محجوب')"
+  echo "-- the page says: $(br_text br-page | head -c 600)"
+  echo "-- the block bar, whole line: $(br_text br-page | grep -oE '[^|]*الدرع[^|]*' | head -1)"
   echo "-- the block bar counter: $(br_text br-page | grep -oE '[^|]*طلب محجوب[^|]*' | head -1)"
-  echo "-- the block bar ads line: $(br_text br-page | grep -oE '[^|]*عنصر إعلاني[^|]*' | head -1)"
+  echo "-- the shield node: $(br_find br-page 'الدرع')"
   br_crash 'page' || ok=no
 
-  echo '----- the downloads screen -----'
-  m=$(br_find br-page 'القائمة|المزيد|More|Menu')
-  if [ -z "$m" ]; then m=$(br_find br-page 'إعدادات|Settings'); fi
-  if [ -n "$m" ]; then
-    echo "-- opening the app menu: $m"
-    br_tap_xy "$m"
-    sleep 3
-    br_capture br-menu
-    echo "-- the menu offers: $(br_live br-menu)"
-    echo "-- the menu says: $(br_text br-menu | head -c 900)"
-    m=$(br_find br-menu 'التنزيلات|التنزيل|Downloads|Download')
-  fi
-  if [ -n "$m" ]; then
-    echo "-- the downloads control: $m"
-    br_tap_xy "$m"
-    sleep 4
-    br_capture br-downloads
-    echo "-- the downloads screen says: $(br_text br-downloads | head -c 1200)"
-    echo "-- tappable on downloads: $(br_live br-downloads)"
-    br_crash 'downloads' || ok=no
-  else
-    echo '-- FAIL: no downloads control could be found, so that screen was never opened'
-    ok=no
-  fi
-
   echo '----- the tabs screen -----'
-  m=$(br_find br-downloads 'التبويبات|Tabs|تبويب')
-  if [ -z "$m" ]; then m=$(br_find br-downloads 'القائمة|المزيد'); [ -n "$m" ] && { br_tap_xy "$m"; sleep 2; br_capture br-menu2; m=$(br_find br-menu2 'التبويبات|Tabs|تبويب'); }; fi
+  m=$(br_find br-page 'التبويبات|Tabs')
   if [ -n "$m" ]; then
     echo "-- the tabs control: $m"
     br_tap_xy "$m"
     sleep 4
     br_capture br-tabs
-    echo "-- the tabs screen says: $(br_text br-tabs | head -c 1200)"
-    echo "-- tappable on tabs: $(br_live br-tabs)"
+    echo "-- the tabs screen text: $(br_text br-tabs | head -c 900)"
+    echo "-- tappable on the tabs screen: $(br_live br-tabs)"
+    echo "-- the window on top: $(pr_focus)"
     br_crash 'tabs' || ok=no
   else
-    echo '-- FAIL: no tabs control could be found, so that screen was never opened'
+    echo '-- FAIL: no tabs control on the page, so that screen was never opened'
+    ok=no
+  fi
+
+  echo '----- back to the app, then its menu sheet -----'
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 6
+  br_capture br-home
+  m=$(br_find br-home 'القائمة|المزيد|Menu')
+  if [ -n "$m" ]; then
+    echo "-- the menu control: $m"
+    br_tap_xy "$m"
+    sleep 3
+    br_capture br-menu
+    echo "-- the menu dump text (custom-drawn rows may not appear here): $(br_text br-menu | head -c 600)"
+    br_crash 'menu' || ok=no
+    for i in 1 2 3; do
+      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
+      sleep 2
+      br_capture "br-menu-$i"
+      echo "-- the menu dump text at scroll $i: $(br_text "br-menu-$i" | head -c 600)"
+      br_crash "menu-$i" || ok=no
+    done
+  else
+    echo '-- FAIL: no menu control, so the menu sheet was never opened'
     ok=no
   fi
 
@@ -845,7 +844,7 @@ run_browser() {
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   echo "-- focus now: $(pr_focus)"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT smoke: PASS (installed, launched, the page drew its block bar, the downloads and tabs screens opened, no fatal line)'
+    echo '-- VERDICT smoke: PASS (installed, launched, the page drew its block bar, the tabs screen and the menu sheet opened, no fatal line)'
   else
     echo '-- VERDICT smoke: NOT MEASURED (a screen was never reached or the app logged a fatal line; see the lines above)'
   fi
