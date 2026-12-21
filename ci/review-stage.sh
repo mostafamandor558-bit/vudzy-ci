@@ -360,7 +360,7 @@ pr_screens() { # $1 = version label: the control bar, the speed chip, the list, 
   pr_b64 "pr-$label-video" && ok_video=1
 
   echo "-- [$label] B: the «1X» chip"
-  if pr_tap_at "pr-$label-video" '^1[.,]0?x$|^1X$|^1x$'; then
+  if pr_tap_at "pr-$label-video" '^1x$'; then
     sleep 1
     capture "pr-$label-list"
     echo "-- [$label] one second after the chip: $(pr_speed_panel "pr-$label-list")"
