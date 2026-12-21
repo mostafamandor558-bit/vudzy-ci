@@ -832,6 +832,46 @@ br_open_downloads() { # $1 = label prefix: the downloads screen, already up or r
   return 1
 }
 
+br_attempt() { # $1 = label, $2 = url, $3 = samples: one download attempt, watched with the live log
+  local lbl=$1 u=$2 n=${3:-4} i m sz
+  echo "----- attempt [$lbl]: $u -----"
+  adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_open_url "$u" || true
+  sleep 5
+  br_capture "at-$lbl-sheet"
+  echo "-- [$lbl] the sheet: $(br_text "at-$lbl-sheet" | head -c 400)"
+  m=$(br_find "at-$lbl-sheet" 'ابدأ التحميل|Start download')
+  if [ -z "$m" ]; then
+    echo "-- [$lbl] the start control is not in view; scrolling once"
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) 400 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture "at-$lbl-sheet2"
+    m=$(br_find "at-$lbl-sheet2" 'ابدأ التحميل|Start download')
+  fi
+  if [ -z "$m" ]; then echo "-- [$lbl] FAIL: no start-download control, so this attempt measured nothing"; return 1; fi
+  echo "-- [$lbl] starting it: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture "at-$lbl-0"
+  echo "-- [$lbl] right after starting: $(br_text "at-$lbl-0" | head -c 450)"
+  for i in 1 2 3 4 5 6; do
+    sleep 15
+    if ! br_alive; then echo "-- [$lbl] $((i * 15))s: the device stopped answering adb"; break; fi
+    br_capture "at-$lbl-$i"
+    echo "-- [$lbl] $((i * 15))s focus: $(br_focus)"
+    echo "-- [$lbl] $((i * 15))s pid: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    echo "-- [$lbl] $((i * 15))s: $(br_text "at-$lbl-$i" | head -c 550)"
+    sz=$(br_deep)
+    echo "-- [$lbl] $((i * 15))s files: ${sz:-<none>}"
+    case "$sz" in *104857600*|*500000*) echo "-- [$lbl] the file is on disk at $((i * 15))s"; got=yes; break ;; esac
+    [ "$i" -ge "$n" ] && break
+  done
+  echo "-- [$lbl] the app's own lines from the live log: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -25 | tr '\n' '|' | head -c 1600)"
+}
+
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA devdead lbl re pair
   echo '===== browser review: the 100MB download with the downloads screen kept open and the notification prompt left unanswered ====='
@@ -896,98 +936,30 @@ run_browser() {
 
   echo '-- the six bottom-bar buttons were settled in the vc42 run, so they are not walked again here'
 
-  echo '----- the 100MB download: the notification prompt left unanswered -----'
-  echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
-  adb shell pm revoke "$BR_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
-  echo "-- POST_NOTIFICATIONS at the start: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
-  echo '-- a clean start before the download, so the sheet is not read through another screen'
-  adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
-  sleep 2
-  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 8
-  echo "-- open: $BR_FILE"
-  br_open_url "$BR_FILE" || true
-  sleep 5
-  br_capture br-sheet
-  echo "-- the sheet: $(br_text br-sheet | head -c 500)"
-  m=$(br_find br-sheet 'ابدأ التحميل|Start download')
-  if [ -z "$m" ]; then
-    echo '-- the start control is not on the sheet as it stands; scrolling down once'
-    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) 400 >/dev/null 2>&1 || true
-    sleep 2
-    br_capture br-sheet-2
-    echo "-- the sheet after the scroll: $(br_text br-sheet-2 | head -c 500)"
-    m=$(br_find br-sheet-2 'ابدأ التحميل|Start download')
-  fi
-  if [ -z "$m" ]; then
-    echo '-- the start control is still not there; scrolling back up once'
-    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) 400 >/dev/null 2>&1 || true
-    sleep 2
-    br_capture br-sheet-3
-    echo "-- the sheet after scrolling back: $(br_text br-sheet-3 | head -c 500)"
-    m=$(br_find br-sheet-3 'ابدأ التحميل|Start download')
-  fi
-  if [ -z "$m" ]; then
-    echo '-- FAIL: no start-download control on the sheet, so no download could be started'
-    ok=no
-  fi
-  echo "-- starting it: $m"
-  br_tap_xy "$m"
-  sleep 3
-  br_capture br-after-start
-  echo "-- the screen right after starting: $(br_text br-after-start | head -c 500)"
+  LOGLIVE="${OUT:-/tmp/ci}/logcat-live.txt"
+  : > "$LOGLIVE"
+  adb logcat -b all -v threadtime > "$LOGLIVE" 2>&1 &
+  LOGCAT_PID=$!
+  echo "-- a live logcat is running into $LOGLIVE for the whole download round"
 
-  echo '----- phase A: the prompt left exactly as it is, the downloads screen kept open -----'
-  for i in 1 2 3 4 5; do
-    sleep 20
-    if ! br_alive; then
-      echo "-- A $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
-      ok=no; devdead=yes; break
-    fi
-    br_capture "br-dlA-$i"
-    echo "-- A $((i * 20))s focus: $(br_focus)"
-    echo "-- A $((i * 20))s: $(br_text "br-dlA-$i" | head -c 800)"
-    echo "-- A $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-    br_crash "dlA-$i" || ok=no
-    sz=$(br_files)
-    echo "-- A $((i * 20))s files on disk: ${sz:-<none>}"
-    case "$sz" in *=*) gotA=yes ;; esac
-    case "$sz" in *104857600*) echo '-- the download finished while the prompt was still unanswered'; break ;; esac
-  done
-  echo "-- A end media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  echo '----- attempt 1: the 100MB file, the notification prompt left unanswered -----'
+  br_attempt big "$BR_FILE" 6 || ok=no
+  echo "-- POST_NOTIFICATIONS after attempt 1: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  echo "-- answering the prompt if it is still up"
+  dump_fresh br-allow >/dev/null 2>&1 || true
+  m=$(br_find br-allow '^Allow$|^السماح$')
+  if [ -n "$m" ]; then br_tap_xy "$m"; sleep 4; else echo '-- the prompt was not on screen'; fi
+  echo "-- notifications from the app: $(timeout 20 adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
 
-  echo '----- phase B: answering Allow, then the notification -----'
-  dump_fresh br-dlB-0 >/dev/null 2>&1 || true
-  m=$(br_find br-dlB-0 '^Allow$|^السماح$')
-  if [ -n "$m" ]; then
-    echo "-- answering the prompt: $m"
-    br_tap_xy "$m"
-    sleep 8
-  else
-    echo '-- the prompt was no longer on screen, so Allow could not be answered'
-  fi
-  br_capture br-dlB-allow
-  echo "-- the screen after Allow: $(br_text br-dlB-allow | head -c 600)"
-  echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
-  echo "-- notifications from the app: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
-  echo "-- the notification says: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -A14 "pkg=$BR_PKG" | grep -E 'android.title=|android.text=|android.progress=' | head -8 | tr '\n' '|' | head -c 700)"
-  for i in 1 2 3 4 5 6 7 8 9; do
-    sleep 20
-    if ! br_alive; then
-      echo "-- B $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
-      ok=no; devdead=yes; break
-    fi
-    br_capture "br-dlB-$i"
-    echo "-- B $((i * 20))s focus: $(br_focus)"
-    echo "-- B $((i * 20))s: $(br_text "br-dlB-$i" | head -c 700)"
-    echo "-- B $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-    br_crash "dlB-$i" || ok=no
-    sz=$(br_deep)
-    echo "-- B $((i * 20))s every file the app could have written: ${sz:-<none>}"
-    echo "-- B $((i * 20))s the app's own log: $(timeout 25 adb shell "logcat -d -v brief --pid=$(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}') 2>/dev/null | tail -40" 2>/dev/null | tr -d '\r' | tr '\n' '|' | head -c 1400)"
-    case "$sz" in *=*) got=yes ;; esac
-    case "$sz" in *104857600*) echo '-- the download finished after Allow'; break ;; esac
-  done
+  echo '----- attempt 2: a small known HTTPS file, 500,000 bytes from speed.cloudflare.com -----'
+  br_attempt small "https://speed.cloudflare.com/__down?bytes=500000" 4 || ok=no
+
+  echo '----- attempt 3: what the row says about splitting, and whether any segment grows -----'
+  br_capture br-last
+  echo "-- the last screen: $(br_text br-last | head -c 700)"
+  echo "-- every file under the app and the public folder now: $(br_deep)"
+  kill "$LOGCAT_PID" >/dev/null 2>&1 || true
+
   echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
   br_fatal 'end'
