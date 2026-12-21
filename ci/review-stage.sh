@@ -186,13 +186,23 @@ pr_b64() { # $1 = label: the PNG, full size in the artifact and chunked into the
   echo "B64 $label END"
 }
 
-pr_video_open() { # $1 = package: force-stops, opens the app, then opens the clip the way a person would
-  adb shell am force-stop "$1" >/dev/null 2>&1 || true
+pr_open_clip() { # $1 = package, $2 = video|audio: opens the seeded file in the app's own player
+  local pkg=$1 kind=$2 path type
+  if [ "$kind" = audio ]; then
+    path="/sdcard/Music/${PR_AUDIO_NAME}"; type=audio/mpeg
+  else
+    path="/sdcard/Movies/${PR_VIDEO_NAME:-clip.mp4}"; type=video/mp4
+  fi
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
   sleep 1
-  adb shell am start -W -n "$1/app.vp.MainActivity" >/dev/null 2>&1 || true
-  sleep 6
-  pr_welcome || true
-  pr_open_video
+  adb shell am start -W -a android.intent.action.VIEW -d "file://$path" -t "$type" -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
+  sleep 7
+  pr_immersive || true
+  echo "-- the window after opening $kind: $(pr_focus)"
+}
+
+pr_video_open() { # $1 = package: force-stops, then opens the clip in the player
+  pr_open_clip "$1" video
 }
 
 pr_rows() { # $1 = dump label: the top and bottom control rows, and how each button is drawn
@@ -320,7 +330,8 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
 
   echo "-- [$label] A: the video screen"
   pr_welcome || true
-  if pr_open_video; then
+  echo "-- [$label] the clip is opened in the app's own player, the way a file manager opens it"
+  if pr_video_open "$pkg"; then
     sleep 6
     echo "-- [$label] focus after opening the clip: $(pr_focus)"
     adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
@@ -348,43 +359,12 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   fi
 
   echo "-- [$label] B: the music screen"
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
-  sleep 1
-  adb shell am start -W -n "$pkg/app.vp.MainActivity" >/dev/null 2>&1 || true
-  sleep 6
-  pr_welcome || true
-  if pr_open_music; then
-    sleep 3
-    capture "pr-$label-musiclist"
-    echo "-- [$label] music list: $(pr_nodes "pr-$label-musiclist")"
-    if pr_tap "pr-$label-musiclist" '\.mp3|mpthreetest'; then
-      sleep 6
-      capture "pr-$label-music"
-      echo "-- [$label] music player: $(pr_nodes "pr-$label-music")"
-      if pr_tap "pr-$label-music" '^(play|تشغيل)$'; then
-        sleep 3
-        capture "pr-$label-musicplay"
-        echo "-- [$label] music player after pressing play: $(pr_nodes "pr-$label-musicplay")"
-        pr_b64 "pr-$label-musicplay" && ok_music=1
-      else
-        pr_b64 "pr-$label-music" && ok_music=1
-      fi
-    else
-      echo "-- [$label] B: no song row in the music list"
-    fi
-  else
-    echo "-- [$label] B: no music section on the home screen"
-  fi
-  if [ "$ok_music" = 0 ]; then
-    echo "-- [$label] B: opening the song by intent instead"
-    adb shell am start -W -a android.intent.action.VIEW -d "file:///sdcard/Music/${PR_AUDIO_NAME}" -t audio/mpeg -n "$pkg/app.vp.PlayerActivity" >/dev/null 2>&1 || true
-    sleep 7
-    pr_immersive || true
-    capture "pr-$label-music"
-    echo "-- [$label] focus after the intent: $(pr_focus)"
-    echo "-- [$label] music screen (by intent): $(pr_nodes "pr-$label-music")"
-    pr_b64 "pr-$label-music" && ok_music=1
-  fi
+  echo "-- [$label] the song is opened in the app's own player, the way a file manager opens it"
+  pr_open_clip "$pkg" audio
+  sleep 4
+  capture "pr-$label-music"
+  echo "-- [$label] music player: $(pr_nodes "pr-$label-music")"
+  if pr_b64 "pr-$label-music"; then ok_music=1; fi
 
   echo "-- [$label] C: the speed list"
   if pr_video_open "$pkg"; then
