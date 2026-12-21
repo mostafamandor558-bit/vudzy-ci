@@ -1573,6 +1573,7 @@ br_row_watch() { # $1 = url: start a download and watch the row closely, so live
   fi
   if [ -z "$m" ]; then echo "-- [row] FAIL: no start-download control, so this attempt measured nothing"; return 1; fi
   echo "-- [row] starting it: $m"
+  echo "-- [row] the emulator's own link, throttled so a 50MB transfer lasts long enough to watch: $(adb emu network speed hsdpa 2>&1 | tr -d '\r' | head -2)"
   br_tap_xy "$m"
   for d in 1 1 2 4 7 15 15; do
     sleep "$d"
@@ -1584,9 +1585,10 @@ br_row_watch() { # $1 = url: start a download and watch the row closely, so live
     echo "-- [row] +$d s files: ${sz:-<none>}"
     case "$sz" in *500000*) got=yes ;; esac
   done
+  echo "-- [row] the link back to full speed: $(adb emu network speed full 2>&1 | tr -d '\r' | head -2)"
   echo "-- [row] the media store after the watch: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
   echo '----- the filter poke: one letter typed into the filter and deleted, which calls submit() straight on the adapter -----'
-  m=$(br_find "row-25" 'فلتر بالاسم|Filter')
+  m=$(br_find "row-15" 'فلتر بالاسم|Filter')
   if [ -z "$m" ]; then
     echo '-- the filter field is not on screen, so the poke could not be made'
   else
