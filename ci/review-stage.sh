@@ -697,8 +697,16 @@ PYF
 }
 
 br_files() { # the files the download wrote, with their sizes, whatever the app named them
-  adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' \
-    | while read -r f; do printf '%s=%s ' "$f" "$(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done
+  timeout 25 adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' \
+    | while read -r f; do printf '%s=%s ' "$f" "$(timeout 20 adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done
+}
+
+br_alive() { # the device has to answer adb, or nothing measured from here on is real
+  timeout 20 adb shell echo ok 2>/dev/null | tr -d '\r' | grep -q ok
+}
+
+br_focus() { # the window in front, so a screen that is not the app's is visible in the log
+  timeout 20 adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus
 }
 
 br_crash() { # $1 = note: the pid and any fatal line, so a screen that killed the app is visible
@@ -814,7 +822,7 @@ br_open_downloads() { # $1 = label prefix: the downloads screen, already up or r
 }
 
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA devdead lbl re pair
   echo '===== browser review: the 100MB download with the downloads screen kept open and the notification prompt left unanswered ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -826,9 +834,20 @@ run_browser() {
   size=$(printf '%s' "$line" | cut -d'|' -f4)
   vc=$(printf '%s' "$line" | cut -d'|' -f5)
   apk="$dir/browser.apk"
-  echo "APK: $url"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
-    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  case "$url" in
+    local:xz)
+      echo "APK: reassembled from ci/vc42.xz.part* (the unpublished build, kept inside this private repository)"
+      cat ci/vc42.xz.part00 ci/vc42.xz.part01 ci/vc42.xz.part02 ci/vc42.xz.part03 > "$dir/browser.xz" \
+        || { echo '-- FAIL: the parts could not be joined'; return 1; }
+      echo "-- the xz: $(stat -c %s "$dir/browser.xz") bytes sha256=$(sha256sum "$dir/browser.xz" | cut -d' ' -f1)"
+      xz -dc "$dir/browser.xz" > "$apk" || { echo '-- FAIL: the xz would not decompress'; return 1; }
+      ;;
+    *)
+      echo "APK: $url"
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+        || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+      ;;
+  esac
   echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
   if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
     echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
@@ -850,6 +869,10 @@ run_browser() {
     return 1
   fi
   echo '-- the device is running exactly the build the manifest names'
+  if ! br_alive; then
+    echo '-- FAIL: the device did not answer adb after the install, so nothing on it can be measured'
+    return 1
+  fi
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
 
@@ -858,6 +881,26 @@ run_browser() {
   br_capture br-launch
   br_dialogs br-launch-dialog
   br_crash 'launch' || ok=no
+
+  echo '----- the six bottom-bar buttons, one photo each -----'
+  for pair in "menu|المزيد|القائمة|Menu" "downloads|التحميلات|التنزيلات|Downloads" "tabs|التبويبات|تبويب|Tabs" "search|بحث|Search" "bookmarks|الإشارات|المفضلة|Bookmarks" "home|الرئيسية|Home|البداية"; do
+    lbl=${pair%%|*}; re=${pair#*|}
+    if ! br_alive; then echo "-- [$lbl] the device stopped answering adb"; ok=no; devdead=yes; break; fi
+    dump_fresh "bb-$lbl-0" >/dev/null 2>&1 || true
+    m=$(br_find "bb-$lbl-0" "$re")
+    if [ -z "$m" ]; then
+      echo "-- [$lbl] no control matching «$re» on this screen: $(br_text "bb-$lbl-0" | head -c 300)"
+      continue
+    fi
+    echo "-- [$lbl] tapping: $m"
+    br_tap_xy "$m"
+    sleep 3
+    br_capture "bb-$lbl"
+    echo "-- [$lbl] the screen now: $(br_text "bb-$lbl" | head -c 700)"
+    br_crash "bb-$lbl" || ok=no
+    adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+    sleep 3
+  done
 
   echo '----- the 100MB download: the notification prompt left unanswered -----'
   echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
@@ -880,14 +923,19 @@ run_browser() {
   echo "-- the screen right after starting: $(br_text br-after-start | head -c 500)"
 
   echo '----- phase A: the prompt left exactly as it is, the downloads screen kept open -----'
-  for i in 1 2 3 4 5 6 7 8 9; do
-    sleep 10
+  for i in 1 2 3 4 5; do
+    sleep 20
+    if ! br_alive; then
+      echo "-- A $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
+      ok=no; devdead=yes; break
+    fi
     br_capture "br-dlA-$i"
-    echo "-- A $((i * 10))s: $(br_text "br-dlA-$i" | head -c 800)"
-    echo "-- A $((i * 10))s process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    echo "-- A $((i * 20))s focus: $(br_focus)"
+    echo "-- A $((i * 20))s: $(br_text "br-dlA-$i" | head -c 800)"
+    echo "-- A $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
     br_crash "dlA-$i" || ok=no
     sz=$(br_files)
-    echo "-- A $((i * 10))s files on disk: ${sz:-<none>}"
+    echo "-- A $((i * 20))s files on disk: ${sz:-<none>}"
     case "$sz" in *=*) gotA=yes ;; esac
     case "$sz" in *104857600*) echo '-- the download finished while the prompt was still unanswered'; break ;; esac
   done
@@ -908,14 +956,19 @@ run_browser() {
   echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
   echo "-- notifications from the app: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
   echo "-- the notification says: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -A14 "pkg=$BR_PKG" | grep -E 'android.title=|android.text=|android.progress=' | head -8 | tr '\n' '|' | head -c 700)"
-  for i in 1 2 3 4 5 6; do
-    sleep 10
+  for i in 1 2 3 4; do
+    sleep 20
+    if ! br_alive; then
+      echo "-- B $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
+      ok=no; devdead=yes; break
+    fi
     br_capture "br-dlB-$i"
-    echo "-- B $((i * 10))s: $(br_text "br-dlB-$i" | head -c 700)"
-    echo "-- B $((i * 10))s process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    echo "-- B $((i * 20))s focus: $(br_focus)"
+    echo "-- B $((i * 20))s: $(br_text "br-dlB-$i" | head -c 700)"
+    echo "-- B $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
     br_crash "dlB-$i" || ok=no
     sz=$(br_files)
-    echo "-- B $((i * 10))s files on disk: ${sz:-<none>}"
+    echo "-- B $((i * 20))s files on disk: ${sz:-<none>}"
     case "$sz" in *=*) got=yes ;; esac
     case "$sz" in *104857600*) echo '-- the download finished after Allow'; break ;; esac
   done
@@ -924,6 +977,9 @@ run_browser() {
   br_fatal 'end'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
   echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  if [ "${devdead:-no}" = yes ]; then
+    echo "-- the emulator stopped answering adb mid-run, so the screen states after that point are the harness's, not the app's"
+  fi
   if [ "${gotA:-no}" = yes ]; then
     echo "-- PROVEN vc${vc}: the 100MB download moved with the notification prompt still sitting unanswered, so the prompt no longer gates the queue"
   elif [ "${got:-no}" = yes ]; then
@@ -1196,7 +1252,7 @@ run_player_smoke() {
 TUBE_URL=${TUBE_URL:-https://www.youtube.com/watch?v=jNQXAC9IVRw}
 
 run_tube() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after pkg m m2 i ok sz got
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after pkg m m2 i ok sz got devdead
   echo '===== tube review: launch, the downloads screen, one small job, the engine strip ====='
   line=$(grep -m1 '^tube|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -1208,9 +1264,22 @@ run_tube() {
   size=$(printf '%s' "$line" | cut -d'|' -f4)
   vc=$(printf '%s' "$line" | cut -d'|' -f5)
   apk="$dir/tube.apk"
-  echo "APK: $url"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 900 -o "$apk" "$url" \
-    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  case "$url" in
+    local:*)
+      local d="${url#local:}" i
+      echo "APK: reassembled from $d (the emulator-only test build, kept inside this private repository)"
+      : > "$apk"
+      for i in 0 1 2 3; do
+        if [ ! -s "$d/part$i" ]; then echo "-- FAIL: $d/part$i is missing, so the test APK cannot be reassembled"; return 1; fi
+        cat "$d/part$i" >> "$apk"
+      done
+      ;;
+    *)
+      echo "APK: $url"
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 900 -o "$apk" "$url" \
+        || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+      ;;
+  esac
   echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
   if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
     echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
@@ -1272,6 +1341,17 @@ run_tube() {
     ok=no
   fi
 
+  echo '----- the engine strip on the cold start, every 10 seconds -----'
+  for i in 1 2 3 4 5 6; do
+    if ! br_alive; then echo "-- cold $i: the device stopped answering adb"; ok=no; devdead=yes; break; fi
+    br_capture "tb-cold-$i"
+    echo "-- cold $i focus: $(br_focus)"
+    echo "-- cold $i: $(br_text "tb-cold-$i" | head -c 900)"
+    echo "-- cold $i strip: $(br_text "tb-cold-$i" | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال|تجهيز|جاري' | head -6 | tr '\n' '|' | head -c 500)"
+    br_crash "cold-$i" || ok=no
+    sleep 10
+  done
+
   echo '----- one small job queued -----'
   echo "-- the link: $TUBE_URL"
   m=$(br_find tb-downloads 'لينك|رابط|Link|URL|أضف|إضافة|بحث')
@@ -1305,7 +1385,9 @@ run_tube() {
   fi
   if [ -n "$m" ]; then echo "-- back to the downloads screen: $m"; br_tap_xy "$m"; sleep 3; fi
   for i in 1 2 3 4 5 6; do
+    if ! br_alive; then echo "-- look $i: the device stopped answering adb"; ok=no; devdead=yes; break; fi
     br_capture "tb-look-$i"
+    echo "-- look $i focus: $(br_focus)"
     echo "-- look $i: $(br_text "tb-look-$i" | head -c 1100)"
     echo "-- look $i engine: $(br_text "tb-look-$i" | tr '|' '\n' | grep -aE 'المحرّك|المحرك|محرك|engine|الطابور|واقف|شغال' | head -6 | tr '\n' '|' | head -c 500)"
     echo "-- look $i process: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
