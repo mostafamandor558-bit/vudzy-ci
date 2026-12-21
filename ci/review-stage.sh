@@ -994,150 +994,130 @@ run_tv() {
   sleep 10
   br_capture tv-home
   br_dialogs tv-home-dialog
-  echo "-- the home says: $(br_text tv-home | head -c 1500)"
-  echo "-- every labelled node on the home, top to bottom: $(inv_sorted tv-home | head -34 | tr '\n' '|' | head -c 1400)"
+  echo "-- the home says: $(br_text tv-home | head -c 1200)"
   echo "-- the clickable nodes on the home: $(br_live tv-home)"
-  echo "-- the window on top: $(pr_focus)"
   echo "-- every fatal so far: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -acE 'FATAL EXCEPTION')"
 
-  echo '----- 2: the four cards, one at a time -----'
-  i=0
-  for lbl in 'شوفتهم مسلسلات' 'شوفتهم أفلام' 'عايز أشوفهم مسلسلات' 'عايز أشوفهم أفلام'; do
-    i=$((i+1))
-    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
-    adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
-    dump_fresh "tv-card$i-before" >/dev/null 2>&1 || true
-    m=$(br_find "tv-card$i-before" "$lbl")
-    if [ -z "$m" ]; then echo "-- card $i «$lbl»: not found by its label in the dump"; continue; fi
-    echo "-- card $i «$lbl»: $m"
-    br_tap_xy "$m"; sleep 5
-    br_capture "tv-card$i-list"
-    echo "-- the list for «$lbl» says: $(br_text "tv-card$i-list" | head -c 700)"
-    echo "-- the window on top: $(pr_focus)"
-  done
-
-  echo '----- 3: Breaking Bad: the search list, the series screen, two episodes marked -----'
+  echo '----- 2: The Godfather on the films tab: the results, their images, the poster, the three parts -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
   dump_fresh tv-home2 >/dev/null 2>&1 || true
   m=$(br_find tv-home2 'دوّر على فيلم')
-  echo "-- the search control on the home: ${m:-not found}"
+  echo "-- the search control: ${m:-not found}"
   if [ -n "$m" ]; then
     br_tap_xy "$m"; sleep 3
-    adb shell input text 'Breaking%sBad' >/dev/null 2>&1 || true; sleep 2
+    adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true; sleep 2
     adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10
   fi
-  br_capture tv-search-bb
-  echo "-- the Breaking Bad search says: $(br_text tv-search-bb | head -c 1400)"
-  echo "-- every labelled node there: $(inv_sorted tv-search-bb | head -26 | tr '\n' '|' | head -c 1300)"
-  m=$(br_find tv-search-bb 'Breaking')
+  br_capture tv-gf-search
+  echo "-- the Godfather search says: $(br_text tv-gf-search | head -c 1600)"
+  m=$(br_find tv-gf-search 'أفلام')
+  if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 6; fi
+  br_capture tv-gf-films
+  echo "-- the films tab says: $(br_text tv-gf-films | head -c 1600)"
+  echo "-- every labelled node there: $(inv_sorted tv-gf-films | head -30 | tr '\n' '|' | head -c 1500)"
+  m=$(br_find tv-gf-films 'The Godfather')
+  [ -z "$m" ] && m=$(br_find tv-gf-search 'The Godfather')
   if [ -n "$m" ]; then
-    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 8
-    br_capture tv-series
-    echo "-- the series screen says: $(br_text tv-series | head -c 2200)"
-    echo "-- every labelled node on it: $(inv_sorted tv-series | head -40 | tr '\n' '|' | head -c 1800)"
-    n=0
-    for lbl in $(inv_sorted tv-series | grep -aE 'علّم [١٢]\.' | head -2 | awk '{print $1}'); do
-      n=$((n+1))
-      echo "-- marking episode $n at $lbl"
-      adb shell input tap "${lbl%%,*}" "$(printf '%s' "$lbl" | cut -d, -f2)" >/dev/null 2>&1 || true
-      sleep 4
-    done
-    br_capture tv-series-marked
-    echo "-- after marking the series screen says: $(br_text tv-series-marked | head -c 1600)"
+    echo "-- opening the film: $m"; br_tap_xy "$m"; sleep 9
+    br_capture tv-gf-title
+    echo "-- the Godfather title screen says: $(br_text tv-gf-title | head -c 2200)"
+    echo "-- every labelled node on it: $(inv_sorted tv-gf-title | head -34 | tr '\n' '|' | head -c 1700)"
+    echo "-- the part wording: $(br_text tv-gf-title | grep -aoE 'الجزء (الأول|الثاني|الثالث|الاول|الثانى|الثالث)|Part (I|II|III)|١٩٧٢|١٩٧٤|١٩٩٠|1972|1974|1990' | head -10 | tr '\n' '|')"
+    echo "-- the name shown: $(br_text tv-gf-title | grep -aoE 'The Godfather' | head -2 | tr '\n' '|')"
     echo "-- the window on top: $(pr_focus)"
   else
-    echo '-- the series is not on the search screen'
+    echo '-- the film is not on the search screen'
   fi
 
-  echo '----- 4: Inception as a film with no key -----'
+  echo '----- 3: Breaking Bad: the poster, the five season chips, season 1 with its dates -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
   dump_fresh tv-home3 >/dev/null 2>&1 || true
   m=$(br_find tv-home3 'دوّر على فيلم')
-  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'Inception' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10; }
-  dump_fresh tv-inception-list >/dev/null 2>&1 || true
-  echo "-- the Inception results: $(br_text tv-inception-list | head -c 1400)"
-  m=$(br_find tv-inception-list 'أفلام')
-  if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 5; dump_fresh tv-inception-films >/dev/null 2>&1 || true; echo "-- the films only: $(br_text tv-inception-films | head -c 1000)"; fi
-  m=$(br_find tv-inception-films 'استهلال|Inception')
-  [ -z "$m" ] && m=$(br_find tv-inception-list 'استهلال|Inception')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'Breaking%sBad' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10; }
+  br_capture tv-bb-search
+  echo "-- the Breaking Bad search says: $(br_text tv-bb-search | head -c 1600)"
+  m=$(br_find tv-bb-search 'Breaking')
   if [ -n "$m" ]; then
-    echo "-- opening the film: $m"; br_tap_xy "$m"; sleep 9
-    br_capture tv-inception
-    echo "-- the Inception screen says: $(br_text tv-inception | head -c 2000)"
-    echo "-- the wording for an unknown: $(br_text tv-inception | grep -aoE 'مش متأكد|غير متأكد|مش معروف|غير معروف|مفيش|مش لاقي' | tr '\n' '|')"
-    echo "-- every labelled node on it: $(inv_sorted tv-inception | head -30 | tr '\n' '|' | head -c 1400)"
-    echo "-- the window on top: $(pr_focus)"
+    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 9
+    br_capture tv-bb-title
+    echo "-- the series screen says: $(br_text tv-bb-title | head -c 2200)"
+    echo "-- every labelled node on it: $(inv_sorted tv-bb-title | head -34 | tr '\n' '|' | head -c 1700)"
+    echo "-- the season chips: $(br_text tv-bb-title | grep -aoE 'م [٠-٩]+|الموسم [٠-٩]+' | tr '\n' '|')"
+    m=$(br_find tv-bb-title 'الموسم ١')
+    [ -z "$m" ] && m=$(br_find tv-bb-title 'م ١')
+    if [ -n "$m" ]; then
+      echo "-- season 1: $m"; br_tap_xy "$m"; sleep 6
+      br_capture tv-bb-s1
+      echo "-- season 1 says: $(br_text tv-bb-s1 | head -c 2000)"
+      echo "-- the dates under the episodes: $(br_text tv-bb-s1 | grep -aoE '[٠-٩]{4}|20[0-9]{2}' | head -10 | tr '\n' '|')"
+      echo "-- every labelled node on it: $(inv_sorted tv-bb-s1 | head -30 | tr '\n' '|' | head -c 1500)"
+    else
+      echo '-- no season 1 chip on the series screen'
+    fi
   else
-    echo '-- the film is not on the search screen'
+    echo '-- the series is not on the search screen'
   fi
 
-  echo '----- 5: The Godfather as three parts, oldest first -----'
+  echo '----- 4: a long season scrolled to its end, and how many episodes were actually counted -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
   dump_fresh tv-home4 >/dev/null 2>&1 || true
   m=$(br_find tv-home4 'دوّر على فيلم')
-  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'The%sGodfather' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10; }
-  dump_fresh tv-gf-list >/dev/null 2>&1 || true
-  echo "-- the Godfather results: $(br_text tv-gf-list | head -c 1400)"
-  m=$(br_find tv-gf-list 'أفلام')
-  if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 5; dump_fresh tv-gf-films >/dev/null 2>&1 || true; echo "-- the films only: $(br_text tv-gf-films | head -c 1200)"; fi
-  m=$(br_find tv-gf-films 'The Godfather')
-  [ -z "$m" ] && m=$(br_find tv-gf-list 'The Godfather')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text "Grey's%sAnatomy" >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10; }
+  dump_fresh tv-grey-search >/dev/null 2>&1 || true
+  echo "-- the Grey's Anatomy search says: $(br_text tv-grey-search | head -c 1200)"
+  m=$(br_find tv-grey-search "Grey")
   if [ -n "$m" ]; then
-    echo "-- opening the film: $m"; br_tap_xy "$m"; sleep 9
-    br_capture tv-godfather
-    echo "-- the Godfather screen says: $(br_text tv-godfather | head -c 2200)"
-    echo "-- the part wording: $(br_text tv-godfather | grep -aoE 'الجزء (الأول|الثاني|الثالث|الاول|الثانى|الثالث)|Part (I|II|III)|١٩٧٢|١٩٧٤|١٩٩٠|1972|1974|1990' | head -10 | tr '\n' '|')"
-    echo "-- every labelled node on it: $(inv_sorted tv-godfather | head -32 | tr '\n' '|' | head -c 1600)"
-    echo "-- the window on top: $(pr_focus)"
+    echo "-- opening the series: $m"; br_tap_xy "$m"; sleep 9
+    br_capture tv-grey-title
+    echo "-- the Grey's screen says: $(br_text tv-grey-title | head -c 1600)"
+    m=$(br_find tv-grey-title 'الموسم ٢')
+    [ -z "$m" ] && m=$(br_find tv-grey-title 'م ٢')
+    if [ -n "$m" ]; then
+      echo "-- season 2: $m"; br_tap_xy "$m"; sleep 6
+    fi
+    : > "$dir/tv-scroll.txt"
+    i=0
+    while [ "$i" -lt 8 ]; do
+      i=$((i+1))
+      dump_fresh "tv-scroll$i" >/dev/null 2>&1 || true
+      br_text "tv-scroll$i" >> "$dir/tv-scroll.txt"
+      printf '\n' >> "$dir/tv-scroll.txt"
+      echo "-- scroll $i: the last row on screen is: $(br_text "tv-scroll$i" | tail -c 300)"
+      adb shell input swipe 540 1500 540 500 400 >/dev/null 2>&1 || true
+      sleep 2
+    done
+    br_capture tv-scroll-end
+    echo "-- the end of the list says: $(br_text tv-scroll-end | head -c 1200)"
+    echo "-- how many episode rows were seen across the scrolls: $(grep -aoE 'علّم [٠-٩]+\.' "$dir/tv-scroll.txt" | sort -u | wc -l)"
+    echo "-- the episode numbers seen: $(grep -aoE 'علّم [٠-٩]+\.' "$dir/tv-scroll.txt" | sort -u | tr '\n' ' ')"
+    echo "-- the last episode text on screen: $(br_text tv-scroll-end | tail -c 400)"
   else
-    echo '-- the film is not on the search screen'
+    echo "-- the Grey's Anatomy series is not on the search screen"
   fi
 
-  echo '----- 6: long-press an item in a list -----'
+  echo '----- 5: an Arabic title and a film with no poster -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
   dump_fresh tv-home5 >/dev/null 2>&1 || true
-  m=$(br_find tv-home5 'عايز أشوفهم مسلسلات')
-  if [ -z "$m" ]; then echo '-- the wish-list card is not in the dump'; else
-    echo "-- the list to open: $m"; br_tap_xy "$m"; sleep 6
-    br_capture tv-lists
-    echo "-- the list says: $(br_text tv-lists | head -c 1200)"
-    echo "-- every labelled node in it: $(inv_sorted tv-lists | head -24 | tr '\n' '|' | head -c 1100)"
-    m=$(br_find tv-lists 'Breaking|Bad')
-    if [ -n "$m" ]; then
-      echo "-- the row to hold: $m"; br_longpress "$m"; sleep 4
-      br_capture tv-hold
-      echo "-- after the long press the screen says: $(br_text tv-hold | head -c 1400)"
-      echo "-- every labelled node after it: $(inv_sorted tv-hold | head -24 | tr '\n' '|' | head -c 1100)"
-      echo "-- the window on top: $(pr_focus)"
-    else
-      echo '-- no saved series row in that list, so nothing to hold'
-    fi
-  fi
-
-  echo '----- 7: settings last, because the share sheet stays in front until the app is reopened -----'
-  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
-  dump_fresh tv-home6 >/dev/null 2>&1 || true
-  m=$(br_find tv-home6 'الإعدادات')
-  if [ -z "$m" ]; then echo '-- the gear has no label, tapping where it is drawn: 120,150'; m='120|150|-|gear'; fi
-  echo "-- the gear: $m"; br_tap_xy "$m"; sleep 5
-  br_capture tv-settings
-  echo "-- the settings screen says: $(br_text tv-settings | head -c 1700)"
-  echo "-- every labelled node on it: $(inv_sorted tv-settings | head -30 | tr '\n' '|' | head -c 1400)"
-  echo "-- the version on it: $(br_text tv-settings | grep -aoE 'Vudzy TV [0-9.]+|الإصدار [0-9.]+' | head -3 | tr '\n' '|')"
-  echo "-- the update row: $(br_text tv-settings | grep -aoE 'دوّر على تحديث|مفيش تحديث[^|]{0,40}|تحديث متاح[^|]{0,40}' | head -4 | tr '\n' '|')"
-  m=$(br_find tv-settings 'شارك التطبيق')
+  m=$(br_find tv-home5 'دوّر على فيلم')
+  [ -n "$m" ] && { br_tap_xy "$m"; sleep 3; adb shell input text 'الفيل%sالأزرق' >/dev/null 2>&1 || true; sleep 2; adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10; }
+  br_capture tv-ar-search
+  echo "-- the Arabic search says: $(br_text tv-ar-search | head -c 1600)"
+  m=$(br_find tv-ar-search 'أفلام')
+  if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 5; fi
+  m=$(br_find tv-ar-search 'الفيل')
   if [ -n "$m" ]; then
-    echo "-- the share control: $m"; br_tap_xy "$m"; sleep 6
-    br_capture tv-share
-    echo "-- the share sheet says: $(br_text tv-share | head -c 900)"
-    echo "-- the window on top: $(pr_focus)"
+    echo "-- opening the Arabic title: $m"; br_tap_xy "$m"; sleep 9
+    br_capture tv-ar-title
+    echo "-- the Arabic title screen says: $(br_text tv-ar-title | head -c 2000)"
+    echo "-- the name shown in Arabic: $(br_text tv-ar-title | grep -aoE 'الفيل الأزرق' | head -2 | tr '\n' '|')"
+    echo "-- the no-image wording: $(br_text tv-ar-title | grep -aoE 'مفيش صورة|لا توجد صورة|بدون صورة' | head -3 | tr '\n' '|')"
+    echo "-- every labelled node on it: $(inv_sorted tv-ar-title | head -28 | tr '\n' '|' | head -c 1400)"
   else
-    echo '-- no share control on the settings screen'
+    echo '-- the Arabic title is not on the search screen'
   fi
 
   echo "-- the fatal block, if any:"
