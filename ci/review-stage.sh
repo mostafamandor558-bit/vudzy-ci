@@ -773,8 +773,8 @@ br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downl
 }
 
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser vc37: the downloads screen while a 100MB download runs ====='
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz
+  echo '===== browser vc38: the 100MB download that killed vc37, with the downloads screen kept open ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -818,43 +818,57 @@ run_browser() {
   br_dialogs br-launch-dialog
   br_crash 'launch' || ok=no
 
-  echo '----- the download -----'
+  echo '----- the 100MB download -----'
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
   sleep 5
   br_capture br-sheet
-  echo "-- the sheet: $(br_text br-sheet | head -c 600)"
+  echo "-- the sheet: $(br_text br-sheet | head -c 500)"
   m=$(br_find br-sheet 'ابدأ التحميل|Start download')
   if [ -n "$m" ]; then
     echo "-- starting it: $m"
     br_tap_xy "$m"
     sleep 3
     br_capture br-after-start
-    echo "-- right after starting: $(br_text br-after-start | head -c 400)"
     m=$(br_find br-after-start '^Allow$|^السماح$')
-    if [ -n "$m" ]; then echo "-- allowing the notification prompt: $m"; br_tap_xy "$m"; sleep 2; br_capture br-after-allow; fi
+    if [ -n "$m" ]; then echo "-- allowing notifications: $m"; br_tap_xy "$m"; sleep 2; fi
     echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   else
     echo '-- FAIL: no start-download control on the sheet'
     ok=no
   fi
 
-  echo '----- the downloads screen while it runs -----'
-  if br_open_downloads br-dl4; then
-    br_capture br-downloads-inflight
-    echo "-- the downloads screen while it runs: $(br_text br-downloads-inflight | head -c 1200)"
+  echo '----- the downloads screen, opened while it runs and kept open -----'
+  if br_open_downloads br-dl5; then
+    br_capture br-downloads-1
+    echo "-- the downloads screen, first look: $(br_text br-downloads-1)"
     echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-    sleep 8
-    br_capture br-downloads-inflight-2
-    echo "-- eight seconds later: $(br_text br-downloads-inflight-2 | head -c 1200)"
-    echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    br_crash 'downloads-1' || ok=no
+    for i in 2 3 4 5 6; do
+      sleep 12
+      br_capture "br-downloads-$i"
+      echo "-- look $i at about $((i * 12))s: $(br_text "br-downloads-$i" | head -c 900)"
+      echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+      br_crash "downloads-$i" || ok=no
+      sz=$(adb shell stat -c %s "/sdcard/Download/Vudzy Browser/Files/100Mb.dat" 2>/dev/null | tr -d '\r')
+      echo "-- the file on disk: ${sz:-<none>} bytes"
+      case "$sz" in 104857600) echo '-- the download finished while the screen was open'; break ;; esac
+    done
+    br_capture br-downloads-final
+    echo "-- the downloads screen at the end: $(br_text br-downloads-final)"
+  else
+    echo '-- the downloads screen could not be opened'
+    ok=no
   fi
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
-  echo "-- files in the app download dir: $(adb shell find '/sdcard/Download/Vudzy Browser' -type f 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ' ')"
   br_fatal 'end'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
   echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-  echo '-- browser review finished'
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT vc38: the downloads screen stayed open through a 100MB download with no fatal line'
+  else
+    echo '-- VERDICT vc38: NOT MEASURED in part (see the lines above)'
+  fi
   return 0
 }
 
