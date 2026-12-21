@@ -1140,6 +1140,140 @@ run_scores() {
 # A manifest rebuilt from a published APK is judged by the launch, then by one video opened from the
 # device's own files and the details dialog it carries.
 
+player_checks_v256() { # the two things the owner asked to see on this build: subtitles past two minutes, and a move into Download/Download
+  local pkg=app.vd.player i m t
+  echo '===== player vc256: subtitles past two minutes, and a move into Download/Download ====='
+
+  echo '----- check 1: do subtitle lines keep coming past the two-minute mark -----'
+  pr_fixture video Movies || echo '-- the video fixture is not on the device, so the subtitle check has nothing to play'
+  pr_video_open "$pkg"
+  sleep 8
+  br_capture sub-open
+  echo "-- the player screen: $(br_text sub-open | head -c 900)"
+  echo "-- tappable on it: $(br_live sub-open | head -c 900)"
+  br_immersive || true
+  br_capture sub-controls
+  echo "-- the controls: $(br_text sub-controls | head -c 900)"
+  echo "-- tappable on them: $(br_live sub-controls | head -c 900)"
+  m=$(br_find sub-controls 'ترجمة|الترجمة|Subtitles|CC|ترجم')
+  if [ -z "$m" ]; then
+    m=$(br_find sub-controls '⋮|المزيد|خيارات|More|القائمة')
+    if [ -n "$m" ]; then
+      echo "-- opening the overflow: $m"
+      br_tap_xy "$m"
+      sleep 3
+      br_capture sub-menu
+      echo "-- the menu: $(br_text sub-menu | head -c 900)"
+      echo "-- tappable in it: $(br_live sub-menu | head -c 900)"
+      m=$(br_find sub-menu 'ترجمة|الترجمة|Subtitles|CC|ترجم')
+    fi
+  fi
+  if [ -z "$m" ]; then
+    echo '-- no subtitle control could be found on the player, so the picked length could not be set'
+  else
+    echo "-- the subtitle control: $m"
+    br_tap_xy "$m"
+    sleep 4
+    br_capture sub-panel
+    echo "-- the subtitle panel: $(br_text sub-panel | head -c 1400)"
+    echo "-- tappable in it: $(br_live sub-panel | head -c 1400)"
+    t=$(br_find sub-panel 'دقيقتين|٢ دقيقة|2 دقيقة|2 minutes|دقيقتان')
+    if [ -z "$t" ]; then
+      echo '-- the two-minute length is not in view; scrolling the panel once'
+      adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) 400 >/dev/null 2>&1 || true
+      sleep 2
+      br_capture sub-panel2
+      echo "-- the panel after scrolling: $(br_text sub-panel2 | head -c 1400)"
+      t=$(br_find sub-panel2 'دقيقتين|٢ دقيقة|2 دقيقة|2 minutes|دقيقتان')
+    fi
+    if [ -n "$t" ]; then
+      echo "-- picking the two-minute length: $t"
+      br_tap_xy "$t"
+      sleep 2
+    else
+      echo '-- the two-minute length is not offered, so the length stays at whatever the app default is'
+    fi
+    br_capture sub-panel3
+    echo "-- the panel after the pick: $(br_text sub-panel3 | head -c 1400)"
+    echo "-- tappable after the pick: $(br_live sub-panel3 | head -c 1400)"
+    m=$(br_find sub-panel3 'ابدأ|تشغيل|Start|ترجم الآن')
+    if [ -n "$m" ]; then echo "-- starting the translation: $m"; br_tap_xy "$m"; else echo '-- no start control after the pick'; fi
+  fi
+  echo '----- the subtitle lines, sampled every 19 seconds for about three minutes -----'
+  for i in 1 2 3 4 5 6 7 8 9; do
+    sleep 19
+    br_capture "sub-$i"
+    echo "-- sub+$((i*19))s pid: $(timeout 20 adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+    echo "-- sub+$((i*19))s screen: $(br_text "sub-$i" | head -c 700)"
+  done
+  echo "-- the window after the subtitle watch: $(pr_focus)"
+
+  echo '----- check 2: moving the video into Download/Download from the file list -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 9
+  br_capture mv-home
+  echo "-- the app home: $(br_text mv-home | head -c 1000)"
+  echo "-- tappable on it: $(br_live mv-home | head -c 1000)"
+  m=$(br_find mv-home 'ملفات|الملفات|المكتبة|Files|فيديو|فيديوهات')
+  if [ -n "$m" ]; then
+    echo "-- the file section: $m"
+    br_tap_xy "$m"
+    sleep 5
+    br_capture mv-files
+    echo "-- the file list: $(br_text mv-files | head -c 1200)"
+    echo "-- tappable in it: $(br_live mv-files | head -c 1200)"
+  fi
+  m=$(br_find mv-files '\.mp4|DuckandC|mp4')
+  if [ -z "$m" ]; then
+    echo '-- the video row is not in the file list, so the move could not be started'
+  else
+    echo "-- long-pressing the row: $m"
+    br_longpress "$m"
+    sleep 3
+    br_capture mv-hold
+    echo "-- after the long press: $(br_text mv-hold | head -c 1200)"
+    echo "-- tappable after it: $(br_live mv-hold | head -c 1200)"
+    m=$(br_find mv-hold 'نقل|Move')
+    if [ -z "$m" ]; then
+      echo '-- no move entry after the long press'
+    else
+      echo "-- the move entry: $m"
+      br_tap_xy "$m"
+      sleep 4
+      br_capture mv-picker
+      echo "-- the destination picker: $(br_text mv-picker | head -c 1200)"
+      echo "-- tappable in it: $(br_live mv-picker | head -c 1200)"
+      echo "-- the window on top of the picker: $(pr_focus)"
+      m=$(br_find mv-picker 'Download|التنزيلات|تنزيلات|Downloads')
+      if [ -n "$m" ]; then
+        echo "-- the Download destination: $m"
+        br_tap_xy "$m"
+        sleep 3
+        br_capture mv-into
+        echo "-- the picker after choosing Download: $(br_text mv-into | head -c 1200)"
+        echo "-- tappable after it: $(br_live mv-into | head -c 1200)"
+        m=$(br_find mv-into 'نقل هنا|اختر|Select|هنا|موافق|OK|Move here')
+        if [ -n "$m" ]; then echo "-- confirming the move: $m"; br_tap_xy "$m"; fi
+        sleep 5
+      else
+        echo '-- no Download row in the destination picker'
+      fi
+    fi
+    br_capture mv-after
+    echo "-- the window after the move: $(pr_focus)"
+    echo "-- the screen after the move: $(br_text mv-after | head -c 1200)"
+    echo "-- the app's words for a refusal: $(br_text mv-after | grep -aoE 'مرفوض|رفض|rejected|فشل|غير مسموح|مش مسموح' | tr '\n' '|')"
+    echo "-- any dialog on top: $(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -aiE 'mCurrentFocus|mFocusedApp' | head -4 | tr '\n' '|')"
+    echo "-- /sdcard/Download now: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';' | head -c 1200)"
+    echo "-- /sdcard/Download/Download now: $(adb shell ls -l /sdcard/Download/Download 2>/dev/null | tr -d '\r' | tr '\n' ';' | head -c 1200)"
+    echo "-- the fixture is still in Movies: $(adb shell ls -l /sdcard/Movies 2>/dev/null | tr -d '\r' | tr '\n' ';' | head -c 600)"
+  fi
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+}
+
 run_player_smoke() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok pkg=app.vd.player
   echo '===== player smoke: a fresh launch, a video from the device, and the details dialog ====='
@@ -1154,8 +1288,24 @@ run_player_smoke() {
   vc=$(printf '%s' "$line" | cut -d'|' -f5)
   apk="$dir/player.apk"
   echo "APK: $url"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
-    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  case "$url" in
+    local:apk:*)
+      local pre="${url#local:apk:}"
+      echo "APK: joined from $pre.part* (the unpublished build, kept inside this private repository)"
+      cat "$pre".part* > "$apk" || { echo '-- FAIL: the parts could not be joined'; return 1; }
+      ;;
+    local:xz:*)
+      local pre="${url#local:xz:}"
+      echo "APK: reassembled from $pre.part* (the unpublished build, kept inside this private repository)"
+      cat "$pre".part* > "$dir/player.xz" || { echo '-- FAIL: the parts could not be joined'; return 1; }
+      echo "-- the xz: $(stat -c %s "$dir/player.xz") bytes sha256=$(sha256sum "$dir/player.xz" | cut -d' ' -f1)"
+      xz -dc "$dir/player.xz" > "$apk" || { echo '-- FAIL: the xz would not decompress'; return 1; }
+      ;;
+    *)
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+        || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+      ;;
+  esac
   echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
   if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
     echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
@@ -1253,6 +1403,7 @@ run_player_smoke() {
   else
     echo '-- nothing to play: no video appeared in the app after seeding the fixture'
   fi
+  player_checks_v256 || ok=no
   echo "-- the fatal block, if any:"
   adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
