@@ -464,6 +464,10 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
 
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player
+  if grep -q '^browser|' ci/review-manifest.txt 2>/dev/null; then
+    run_browser
+    return $?
+  fi
   echo '===== player review: the screenshots ====='
   line=$(grep -m1 '^player|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -500,4 +504,254 @@ run_review() {
   echo '-- the device is running exactly the build the manifest names'
   adb shell appops set "$pkg" REQUEST_INSTALL_PACKAGES allow >/dev/null 2>&1 || true
   pr_screens player
+}
+
+# ---- browser review -------------------------------------------------------
+# The browser build has to download a direct .mp4 link instead of playing it in the tab, keep
+# ordinary page links browsing normally, and say what it asked for on first run.
+# The URL is the archive.org details page named by the owner; the file is a public-domain film,
+# nothing of ours is fetched or stored.
+BR_URL=${BR_URL:-https://archive.org/details/BigBuckBunny_124}
+
+br_pkg() { # $1 = package list before, $2 = after: the package that appeared
+  comm -13 <(printf '%s\n' "$1" | sed 's/^package://' | sort -u) \
+           <(printf '%s\n' "$2" | sed 's/^package://' | sort -u) | head -1
+}
+
+br_perms() { # $1 = note: what the package declares and what the system has granted
+  echo "-- permissions[$1] declared: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' \
+        | sed -n '/requested permissions:/,/install permissions:/p' | grep -oE 'android\.permission\.[A-Z_]+' \
+        | sort -u | tr '\n' ' ')"
+  echo "-- permissions[$1] state: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' \
+        | grep -E 'android\.permission\.[A-Z_]+: granted=' | tr -s ' ' | tr '\n' ';')"
+}
+
+br_all() { # $1 = dump label: every labelled node, in full, so a long page can be searched
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" <<'PYB'
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('<no dump>'); raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
+    if not (t or d):
+        continue
+    out.append('%s%s|%s%s' % (t[:60], ('/' + d[:30]) if d and d != t else '',
+                              'C' if n.get('clickable') == 'true' else '-', n.get('bounds') or ''))
+print(' ; '.join(out))
+PYB
+}
+
+br_find() { # $1 = dump label, $2 = regex: prints "x|y|clickable|text" of the first node that matches
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" <<'PYF'
+import sys, re, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    raise SystemExit(0)
+pat = re.compile(sys.argv[2], re.I)
+for n in root.iter('node'):
+    hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not hay or not pat.search(hay):
+        continue
+    b = n.get('bounds') or ''
+    try:
+        x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
+    except Exception:
+        continue
+    print('%d|%d|%s|%s' % ((x1 + x2) // 2, (y1 + y2) // 2,
+                           'C' if n.get('clickable') == 'true' else '-', hay[:70]))
+    raise SystemExit(0)
+PYF
+}
+
+br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
+  local x y
+  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
+  echo "-- tap ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 2
+}
+
+br_dialogs() { # $1 = label prefix: dismiss first-run permission and consent dialogs, saying what each asked
+  local i l p
+  for i in 1 2 3 4 5; do
+    l="$1-$i"; dump_fresh "$l" >/dev/null 2>&1 || true
+    p=$(br_all "$l")
+    case "$p" in
+      *Allow*|*السماح*|*أثناء\ استخدام*|*موافق*|*حسنًا*|*حسنا*|*Got\ it*|*OK*|*تخطي*|*ابدأ*|*تم*) ;;
+      *) return 0 ;;
+    esac
+    echo "-- dialog[$l]: $(printf '%s' "$p" | head -c 800)"
+    capture "$l"
+    if ! pr_tap "$l" '^(Allow|السماح|أثناء استخدام التطبيق|While using the app|موافق|حسنًا|حسنا|Got it|OK|تخطي|ابدأ|تم|استمرار)$'; then
+      echo "-- dialog[$l] no button was tapped"
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+br_scroll_find() { # $1 = label prefix, $2 = regex, $3 = max scrolls: scrolls the page until a match
+  local i m
+  for i in $(seq 0 "${3:-8}"); do
+    dump_fresh "$1-$i" >/dev/null 2>&1 || true
+    m=$(br_find "$1-$i" "$2")
+    if [ -n "$m" ]; then printf '%s|%s\n' "$i" "$m"; return 0; fi
+    echo "-- [$1] no match for /$2/ at scroll $i"
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 4 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 4 )) 300 >/dev/null 2>&1 || true
+    sleep 2
+  done
+  return 1
+}
+
+br_disk() { # $1 = note: what the device holds, so a real file is proven with its size
+  echo "-- disk[$1] /sdcard/Download: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';')"
+  echo "-- disk[$1] bigbuck files: $(adb shell find /sdcard -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
+  echo "-- disk[$1] app files: $(adb shell run-as "$BR_PKG" ls -l /data/data/$BR_PKG/files /data/data/$BR_PKG/cache 2>/dev/null | tr -d '\r' | tr '\n' ';')"
+}
+
+br_downloads_screen() { # $1 = label prefix: whatever the app calls its downloads list
+  local m
+  dump_fresh "$1" >/dev/null 2>&1 || true
+  m=$(br_find "$1" 'التنزيلات|التنزيل|Downloads|Download|تحميل')
+  if [ -z "$m" ]; then echo "-- [$1] no downloads control on this screen: $(br_all "$1" | head -c 700)"; return 1; fi
+  echo "-- [$1] downloads control: $m"
+  br_tap_xy "$m"
+  sleep 3
+  capture "$1-open"
+  return 0
+}
+
+br_open_url() { # $1 = url: opens it in the app under test, falling back to typing it in the app's own bar
+  local m
+  adb shell am start -a android.intent.action.VIEW -d "$1" -p "$BR_PKG" 2>&1 | tr -d '\r' | sed 's/^/-- am: /'
+  sleep 8
+  case "$(pr_focus)" in
+    *"$BR_PKG"*) echo "-- the page opened in the app"; return 0 ;;
+  esac
+  echo "-- the VIEW intent did not land in the app; launching it and typing the URL instead"
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_dialogs br-launch-dialog
+  capture br-launch
+  m=$(br_find br-launch 'Search|بحث|URL|عنوان|أدخل|اكتب|اكتب عنوان')
+  if [ -z "$m" ]; then echo "-- no URL control on the app's first screen: $(br_all br-launch | head -c 800)"; return 1; fi
+  echo "-- the URL control: $m"
+  br_tap_xy "$m"
+  adb shell input text "$1" >/dev/null 2>&1 || true
+  adb shell input keyevent 66 >/dev/null 2>&1 || true
+  sleep 8
+  return 0
+}
+
+run_browser() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i found
+  echo '===== browser review: a .mp4 link must download, not play in the tab ====='
+  line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/browser.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  BR_PKG=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${BR_PKG:-<none>}"
+  if [ -z "$BR_PKG" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-browser.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-browser.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $BR_PKG versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+
+  br_perms 'before first run'
+  echo "-- open: $BR_URL"
+  br_open_url "$BR_URL" || true
+  echo "-- focus after the first launch: $(pr_focus)"
+  capture br-first-run
+  echo "-- [$] first run screen: $(br_all br-first-run | head -c 1200)"
+  br_dialogs br-dialog
+  br_perms 'after first run'
+  capture br-after-dialogs
+  echo "-- focus after the dialogs: $(pr_focus)"
+
+  echo '----- 1: the .mp4 link under DOWNLOAD OPTIONS -----'
+  if found=$(br_scroll_find br-page 'DOWNLOAD OPTIONS|512Kb MPEG4|512kb mpeg4|\.mp4' 10); then
+    echo "-- found at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
+  else
+    echo '-- FAIL: the page never showed a download link; the screen says:'
+    echo "-- [$] $(br_all br-page-10 | head -c 1500)"
+    capture br-page-nolink
+    return 1
+  fi
+  m=$(br_find "br-page-$(printf '%s' "$found" | cut -d'|' -f1)" '512Kb MPEG4|512kb|\.mp4')
+  if [ -z "$m" ]; then m=$(printf '%s' "$found" | cut -d'|' -f2-); fi
+  echo "-- the download link node: $m"
+  br_tap_xy "$m"
+  capture br-after-mp4-tap
+  echo "-- [$] straight after tapping the .mp4 link: $(br_all br-after-mp4-tap | head -c 1500)"
+  echo "-- focus after the tap: $(pr_focus)"
+  if m=$(br_find br-after-mp4-tap 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه'); then
+    echo "-- the sheet offers: $m"
+    br_tap_xy "$m"
+    capture br-sheet-confirmed
+    echo "-- [$] after confirming the sheet: $(br_all br-sheet-confirmed | head -c 1200)"
+  else
+    echo '-- the screen after the tap offered no download button'
+  fi
+  br_disk 'straight after the tap'
+  echo '-- waiting for a file to appear'
+  found=""
+  for i in $(seq 1 12); do
+    sleep 5
+    found=$(adb shell find /sdcard -iname '*bigbuck*' -o -iname '*.mp4' 2>/dev/null | tr -d '\r' | head -3 | tr '\n' ' ')
+    echo "-- poll $i (about $((i * 5))s): ${found:-<nothing on disk>}"
+    [ -n "$found" ] && break
+  done
+  capture br-after-download
+  br_disk 'after the wait'
+  br_downloads_screen br-downloads || true
+  echo "-- focus after the downloads screen: $(pr_focus)"
+
+  echo '----- 2: an ordinary page link must still browse -----'
+  br_open_url "$BR_URL" || true
+  br_dialogs br-page2-dialog
+  capture br-page2
+  echo "-- [$] the page before tapping a page link: $(br_all br-page2 | head -c 900)"
+  if found=$(br_scroll_find br-page2link '^Animation|Cartoons|^Movies|^About$|^Community Video$|^Computers' 6); then
+    echo "-- page link at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
+    m=$(printf '%s' "$found" | cut -d'|' -f2-)
+    br_tap_xy "$m"
+    sleep 6
+    capture br-page-link
+    echo "-- [$] after tapping a page link: $(br_all br-page-link | head -c 1500)"
+    echo "-- focus after the page link: $(pr_focus)"
+    echo "-- url on screen after the page link: $(br_find br-page-link 'archive\.org|https?://' || echo '<no url node>')"
+  else
+    echo '-- no page link was found in the dump'
+    capture br-page2-nolink
+  fi
+  echo '-- browser review finished'
+  return 0
 }
