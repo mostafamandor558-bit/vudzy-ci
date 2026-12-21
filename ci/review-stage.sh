@@ -1030,6 +1030,39 @@ run_tv() {
     echo '-- the film is not on the search screen'
   fi
 
+  echo '----- 2b: Fast & Furious opens on ONE entry holding all twelve parts, in release order -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
+  dump_fresh tv-home2b >/dev/null 2>&1 || true
+  m=$(br_find tv-home2b 'دوّر على فيلم')
+  if [ -n "$m" ]; then
+    br_tap_xy "$m"; sleep 3
+    adb shell input text 'Fast%s&%sFurious' >/dev/null 2>&1 || true; sleep 2
+    adb shell input keyevent 66 >/dev/null 2>&1 || true; sleep 10
+    br_capture tv-ff-search
+    echo "-- the Fast & Furious search says: $(br_text tv-ff-search | head -c 1800)"
+    echo "-- how many separate results carry the name: $(br_text tv-ff-search | grep -aoE 'Fast' | wc -l)"
+    m=$(br_find tv-ff-search 'أفلام')
+    if [ -n "$m" ]; then echo "-- the films tab: $m"; br_tap_xy "$m"; sleep 6; fi
+    br_capture tv-ff-films
+    echo "-- the films tab says: $(br_text tv-ff-films | head -c 1600)"
+    m=$(br_find tv-ff-films 'Fast')
+    if [ -n "$m" ]; then
+      echo "-- opening the entry: $m"; br_tap_xy "$m"; sleep 9
+      br_capture tv-ff-title
+      echo "-- the entry screen says: $(br_text tv-ff-title | head -c 2400)"
+      echo "-- every labelled node on it: $(inv_sorted tv-ff-title | head -40 | tr '\n' '|' | head -c 1900)"
+      echo "-- how many part rows the screen lists: $(br_text tv-ff-title | grep -aoE 'الجزء [٠-٩]+|الجزء (الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)' | wc -l)"
+      echo "-- the part words: $(br_text tv-ff-title | grep -aoE 'الجزء [٠-٩]+|الجزء (الأول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن|التاسع|العاشر)' | tr '\n' '|' | head -c 700)"
+      echo "-- the years in order: $(br_text tv-ff-title | grep -aoE '[٠-٩]{4}|20[0-9]{2}|19[0-9]{2}' | head -16 | tr '\n' '|')"
+      echo "-- the mark on the opened film: $(br_text tv-ff-title | grep -aoE 'مفتوح|اللي فتحته|ده اللي|المفتوح|الحالي' | head -4 | tr '\n' '|')"
+    else
+      echo '-- no Fast result on the films tab'
+    fi
+  else
+    echo '-- the search control is not on the home'
+  fi
+
   echo '----- 3: Breaking Bad: the poster, the five season chips, season 1 with its dates -----'
   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; sleep 2
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true; sleep 8
