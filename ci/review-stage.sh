@@ -942,23 +942,16 @@ run_browser() {
   LOGCAT_PID=$!
   echo "-- a live logcat is running into $LOGLIVE for the whole download round"
 
-  echo '----- attempt 1: the 100MB file, the notification prompt left unanswered -----'
-  br_attempt big "$BR_FILE" 6 || ok=no
-  echo "-- POST_NOTIFICATIONS after attempt 1: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
-  echo "-- answering the prompt if it is still up"
-  dump_fresh br-allow >/dev/null 2>&1 || true
-  m=$(br_find br-allow '^Allow$|^السماح$')
-  if [ -n "$m" ]; then br_tap_xy "$m"; sleep 4; else echo '-- the prompt was not on screen'; fi
-  echo "-- notifications from the app: $(timeout 20 adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
-
-  echo '----- attempt 2: a small known HTTPS file, 500,000 bytes from speed.cloudflare.com -----'
+  echo '----- the one attempt: a 500,000-byte HTTPS fixture -----'
   br_attempt small "https://speed.cloudflare.com/__down?bytes=500000" 4 || ok=no
 
-  echo '----- attempt 3: what the row says about splitting, and whether any segment grows -----'
-  br_capture br-last
-  echo "-- the last screen: $(br_text br-last | head -c 700)"
-  echo "-- every file under the app and the public folder now: $(br_deep)"
+  echo '----- the trace file the build writes into its own files/ -----'
+  echo "-- as the app (run-as): $(timeout 25 adb shell run-as "$BR_PKG" cat files/dl-trace.txt 2>&1 | tr -d '\r' | tail -30 | tr '\n' '|' | head -c 2000)"
+  echo "-- as root (cat): $(timeout 25 adb shell cat /data/data/"$BR_PKG"/files/dl-trace.txt 2>&1 | tr -d '\r' | tail -30 | tr '\n' '|' | head -c 2000)"
+  echo "-- every file in files/: $(timeout 25 adb shell ls -l /data/data/"$BR_PKG"/files 2>&1 | tr -d '\r' | tr '\n' ';' | head -c 1200)"
+  echo "-- the whole trace file, in case the tail misses the cause: $(timeout 25 adb shell cat /data/data/"$BR_PKG"/files/dl-trace.txt 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 3000)"
   kill "$LOGCAT_PID" >/dev/null 2>&1 || true
+  echo "-- the app's own lines from the live log, last 40: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -40 | tr '\n' '|' | head -c 2500)"
 
   echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
