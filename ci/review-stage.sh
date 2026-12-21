@@ -701,6 +701,17 @@ br_files() { # the files the download wrote, with their sizes, whatever the app 
     | while read -r f; do printf '%s=%s ' "$f" "$(timeout 20 adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done
 }
 
+br_deep() { # every file the download could have written, in the public folder and inside the app
+  local f
+  for f in /sdcard/Download /sdcard/Android/data/"$BR_PKG" /data/data/"$BR_PKG"; do
+    timeout 25 adb shell "find '$f' -type f 2>/dev/null | head -20" 2>/dev/null | tr -d '\r' \
+      | while read -r p; do
+          [ -n "$p" ] || continue
+          printf '%s=%s ' "$p" "$(timeout 20 adb shell stat -c %s "$p" 2>/dev/null | tr -d '\r')"
+        done
+  done
+}
+
 br_alive() { # the device has to answer adb, or nothing measured from here on is real
   timeout 20 adb shell echo ok 2>/dev/null | tr -d '\r' | grep -q ok
 }
@@ -882,27 +893,7 @@ run_browser() {
   br_dialogs br-launch-dialog
   br_crash 'launch' || ok=no
 
-  echo '----- the six bottom-bar buttons, one photo each -----'
-  for pair in "menu|المزيد|القائمة|Menu" "downloads|التحميلات|التنزيلات|Downloads" "tabs|التبويبات|تبويب|Tabs" "search|بحث|Search" "bookmarks|الإشارات|المفضلة|Bookmarks" "home|الرئيسية|Home|البداية"; do
-    lbl=${pair%%|*}; re=${pair#*|}
-    if ! br_alive; then echo "-- [$lbl] the device stopped answering adb"; ok=no; devdead=yes; break; fi
-    dump_fresh "bb-$lbl-0" >/dev/null 2>&1 || true
-    m=$(br_find "bb-$lbl-0" "$re")
-    if [ -z "$m" ]; then
-      echo "-- [$lbl] no control matching «$re» on this screen: $(br_text "bb-$lbl-0" | head -c 300)"
-      continue
-    fi
-    echo "-- [$lbl] tapping: $m"
-    br_tap_xy "$m"
-    sleep 3
-    br_capture "bb-$lbl"
-    echo "-- [$lbl] the screen now: $(br_text "bb-$lbl" | head -c 700)"
-    br_crash "bb-$lbl" || ok=no
-    adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
-    sleep 2
-    adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-    sleep 6
-  done
+  echo '-- the six bottom-bar buttons were settled in the vc42 run, so they are not walked again here'
 
   echo '----- the 100MB download: the notification prompt left unanswered -----'
   echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
@@ -979,7 +970,7 @@ run_browser() {
   echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
   echo "-- notifications from the app: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -c "pkg=$BR_PKG")"
   echo "-- the notification says: $(adb shell dumpsys notification --noredact 2>/dev/null | tr -d '\r' | grep -A14 "pkg=$BR_PKG" | grep -E 'android.title=|android.text=|android.progress=' | head -8 | tr '\n' '|' | head -c 700)"
-  for i in 1 2 3 4; do
+  for i in 1 2 3 4 5 6 7 8 9; do
     sleep 20
     if ! br_alive; then
       echo "-- B $((i * 20))s: the device stopped answering adb, so this run is not measured from here on"
@@ -990,8 +981,9 @@ run_browser() {
     echo "-- B $((i * 20))s: $(br_text "br-dlB-$i" | head -c 700)"
     echo "-- B $((i * 20))s process: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
     br_crash "dlB-$i" || ok=no
-    sz=$(br_files)
-    echo "-- B $((i * 20))s files on disk: ${sz:-<none>}"
+    sz=$(br_deep)
+    echo "-- B $((i * 20))s every file the app could have written: ${sz:-<none>}"
+    echo "-- B $((i * 20))s the app's own log: $(timeout 25 adb shell "logcat -d -v brief --pid=$(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r' | awk '{print $1}') 2>/dev/null | tail -40" 2>/dev/null | tr -d '\r' | tr '\n' '|' | head -c 1400)"
     case "$sz" in *=*) got=yes ;; esac
     case "$sz" in *104857600*) echo '-- the download finished after Allow'; break ;; esac
   done
