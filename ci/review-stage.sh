@@ -872,6 +872,42 @@ br_attempt() { # $1 = label, $2 = url, $3 = samples: one download attempt, watch
   echo "-- [$lbl] the app's own lines from the live log: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -25 | tr '\n' '|' | head -c 1600)"
 }
 
+br_row_watch() { # $1 = url: start a download and watch the row closely, so live bytes and the finished state are both photographed
+  local u=$1 d m sz
+  echo "----- attempt [row]: $u -----"
+  adb shell am force-stop "$BR_PKG" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_open_url "$u" || true
+  sleep 5
+  br_capture "row-sheet"
+  echo "-- [row] the sheet: $(br_text "row-sheet" | head -c 400)"
+  m=$(br_find "row-sheet" 'ابدأ التحميل|Start download')
+  if [ -z "$m" ]; then
+    echo "-- [row] the start control is not in view; scrolling once"
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 7 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 4 / 10 )) 400 >/dev/null 2>&1 || true
+    sleep 2
+    br_capture "row-sheet2"
+    m=$(br_find "row-sheet2" 'ابدأ التحميل|Start download')
+  fi
+  if [ -z "$m" ]; then echo "-- [row] FAIL: no start-download control, so this attempt measured nothing"; return 1; fi
+  echo "-- [row] starting it: $m"
+  br_tap_xy "$m"
+  for d in 1 2 3 4 6 10 15 25; do
+    sleep "$d"
+    if ! br_alive; then echo "-- [row] +$d s: the device stopped answering adb"; break; fi
+    br_capture "row-$d"
+    echo "-- [row] +$d s pid: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    echo "-- [row] +$d s row: $(br_text "row-$d" | head -c 550)"
+    sz=$(br_deep)
+    echo "-- [row] +$d s files: ${sz:-<none>}"
+    case "$sz" in *500000*) got=yes ;; esac
+  done
+  echo "-- [row] the media store after the watch: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  echo "-- [row] the app's own lines from the live log: $(grep -a "$BR_PKG" "$LOGLIVE" 2>/dev/null | tail -25 | tr '\n' '|' | head -c 1600)"
+}
+
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA devdead lbl re pair
   echo '===== browser review: the 100MB download with the downloads screen kept open and the notification prompt left unanswered ====='
@@ -942,8 +978,8 @@ run_browser() {
   LOGCAT_PID=$!
   echo "-- a live logcat is running into $LOGLIVE for the whole download round"
 
-  echo '----- the one attempt: a 500,000-byte HTTPS fixture -----'
-  br_attempt small "https://speed.cloudflare.com/__down?bytes=500000" 4 || ok=no
+  echo '----- the one attempt: a 500,000-byte HTTPS fixture, watched from the tap so the row is photographed while it moves and after it finishes -----'
+  br_row_watch "https://speed.cloudflare.com/__down?bytes=500000" || ok=no
 
   echo '----- the trace file the build writes into its own files/ -----'
   echo "-- as the app (run-as): $(timeout 25 adb shell run-as "$BR_PKG" cat files/dl-trace.txt 2>&1 | tr -d '\r' | tail -30 | tr '\n' '|' | head -c 2000)"
