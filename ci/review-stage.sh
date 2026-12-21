@@ -86,16 +86,44 @@ PYT
   sleep 2
 }
 
+pr_welcome() { # taps the app's first-run «موافق» if it is on screen
+  if pr_tap pr-welcome '^(موافق|أوافق|حسنًا|حسنا|تم|ابدأ|تخطي|Got it|OK|Allow|السماح)$'; then
+    sleep 3
+    echo '-- the first-run screen was dismissed'
+    return 0
+  fi
+  return 1
+}
+
+pr_open_video() { # opens the seeded clip from wherever the app lists it
+  if pr_tap pr-v-open '\.mp4|DuckandC'; then return 0; fi
+  if pr_tap pr-v-folder 'فيديو واحد|الفيديوهات|فيديوهات|المجلدات|Movies|فيديو'; then
+    sleep 3
+    if pr_tap pr-v-list '\.mp4|DuckandC|Duck'; then return 0; fi
+  fi
+  return 1
+}
+
+pr_open_music() { # opens the music section, then the seeded song
+  if pr_tap pr-m-open 'الموسيقى|موسيقى|الصوتيات|الأغاني|أغاني|Music'; then
+    sleep 3
+    if pr_tap pr-m-list '\.mp3|mpthreetest'; then return 0; fi
+  fi
+  return 1
+}
+
 pr_fixture() { # $1 = video|audio, $2 = device dir: fetch, verify sha256 and size, push, prove the MediaStore row
-  local kind=$1 sub=$2 url sha size name dest clip row i line
+  local kind=$1 sub=$2 url sha size name dest clip row i line uri
   if [ "$kind" = audio ]; then
     url=$PR_AUDIO_URL; sha=$PR_AUDIO_SHA; size=$PR_AUDIO_SIZE
+    uri=content://media/external/audio/media
   else
     line=$(grep -m1 '^fixture|' ci/review-manifest.txt 2>/dev/null)
     if [ -z "$line" ]; then echo "FIXTURE $kind: no fixture line in the manifest"; return 1; fi
     url=$(printf '%s' "$line" | cut -d'|' -f2)
     sha=$(printf '%s' "$line" | cut -d'|' -f3)
     size=$(printf '%s' "$line" | cut -d'|' -f4)
+    uri=content://media/external/video/media
   fi
   name=$(basename "${url%%\?*}")
   dest="/sdcard/$sub/$name"; clip="/tmp/ci/$name"
@@ -109,14 +137,16 @@ pr_fixture() { # $1 = video|audio, $2 = device dir: fetch, verify sha256 and siz
     echo "FIXTURE $name: size or sha256 does not match, so it was not used"; return 1
   fi
   adb push "$clip" "$dest" >/dev/null 2>&1 || { echo "FIXTURE $name: the push failed"; return 1; }
+  echo "FIXTURE $name on disk: $(adb shell ls -l "$dest" 2>/dev/null | tr -d '\r')"
   adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$dest" >/dev/null 2>&1 || true
-  for i in 1 2 3 4 5 6; do
-    row=$(adb shell content query --uri content://media/external/file --projection _id:_data:_size:is_pending 2>/dev/null \
-          | tr -d '\r' | grep -aF "$dest," | head -1)
+  sleep 4
+  for i in 1 2 3 4; do
+    row=$(adb shell content query --uri "$uri" --projection _id:_display_name:_size 2>/dev/null \
+          | tr -d '\r' | grep -iF "$name" | head -1)
     if [ -n "$row" ]; then break; fi
     sleep 3
   done
-  echo "FIXTURE $name: ${row:-<no MediaStore row>}"
+  echo "FIXTURE $name in MediaStore: ${row:-<no row>}"
   if [ -n "$row" ]; then return 0; fi
   return 1
 }
@@ -139,12 +169,13 @@ pr_b64() { # $1 = label: the PNG, full size in the artifact and chunked into the
   echo "B64 $label END"
 }
 
-pr_video_open() { # $1 = package: force-stops, opens the app, taps the clip row
+pr_video_open() { # $1 = package: force-stops, opens the app, then opens the clip the way a person would
   adb shell am force-stop "$1" >/dev/null 2>&1 || true
   sleep 1
   adb shell am start -W -n "$1/app.vp.MainActivity" >/dev/null 2>&1 || true
   sleep 6
-  pr_tap "pr-videoopen" '\.mp4|DuckandC|فيديو|الفيديوهات'
+  pr_welcome || true
+  pr_open_video
 }
 
 pr_rows() { # $1 = dump label: the top and bottom control rows, and how each button is drawn
@@ -271,7 +302,8 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   echo "-- [$label] home screen: $(pr_nodes "pr-$label-home")"
 
   echo "-- [$label] A: the video screen"
-  if pr_tap "pr-$label-home" '\.mp4|DuckandC|فيديو|الفيديوهات'; then
+  pr_welcome || true
+  if pr_open_video; then
     sleep 6
     echo "-- [$label] focus after opening the clip: $(pr_focus)"
     adb shell input tap $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 2 )) >/dev/null 2>&1 || true
@@ -298,7 +330,7 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   sleep 1
   adb shell am start -W -n "$pkg/app.vp.MainActivity" >/dev/null 2>&1 || true
   sleep 6
-  if pr_tap "pr-$label-musichome" 'موسيقى|الصوتيات|أغاني|الأغاني|Music|Audio'; then
+  if pr_open_music; then
     sleep 3
     capture "pr-$label-musiclist"
     echo "-- [$label] music list: $(pr_nodes "pr-$label-musiclist")"
@@ -369,7 +401,8 @@ pr_screens() { # $1 = version label: the screenshots. Named apart from player_re
   echo "-- [$label] system brightness=$(adb shell settings get system screen_brightness | tr -d '\r') mode=$(adb shell settings get system screen_brightness_mode | tr -d '\r')"
   if pr_video_open "$pkg"; then
     sleep 6
-    echo "-- [$label] what the windows ask for: $(adb shell dumpsys window windows 2>/dev/null | tr -d '\r' | grep -E 'Window #|screenBrightness=' | grep -B1 'screenBrightness=' | tail -4 | tr '\n' ' ')"
+    echo "-- [$label] screenBrightness values the windows ask for: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -o 'screenBrightness=[-0-9.]*' | sort | uniq -c | tr '\n' ' ')"
+    echo "-- [$label] the window in front: $(pr_focus)"
     capture "pr-$label-bright"
     echo "-- [$label] screen with the clip open at low system brightness: $(pr_nodes "pr-$label-bright")"
     pr_b64 "pr-$label-bright" && ok_bright=1
