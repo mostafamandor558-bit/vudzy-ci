@@ -994,7 +994,7 @@ br_row_watch() { # $1 = url: start a download and watch the row closely, so live
   if [ -z "$m" ]; then echo "-- [row] FAIL: no start-download control, so this attempt measured nothing"; return 1; fi
   echo "-- [row] starting it: $m"
   br_tap_xy "$m"
-  for d in 1 2 3 4 6 10 15 25; do
+  for d in 1 1 2 4 7 15 15; do
     sleep "$d"
     if ! br_alive; then echo "-- [row] +$d s: the device stopped answering adb"; break; fi
     br_capture "row-$d"
@@ -1105,8 +1105,8 @@ run_browser() {
   LOGCAT_PID=$!
   echo "-- a live logcat is running into $LOGLIVE for the whole download round"
 
-  echo '----- the one attempt: a 500,000-byte HTTPS fixture, watched from the tap so the row is photographed while it moves and after it finishes -----'
-  br_row_watch "https://speed.cloudflare.com/__down?bytes=500000" || ok=no
+  echo '----- the one attempt: a 50,000,000-byte HTTPS fixture, watched from the tap so the row is photographed while it moves and after it finishes -----'
+  br_row_watch "https://speed.cloudflare.com/__down?bytes=50000000" || ok=no
 
   echo '----- the trace file the build writes into its own files/ -----'
   echo "-- as the app (run-as): $(timeout 25 adb shell run-as "$BR_PKG" cat files/dl-trace.txt 2>&1 | tr -d '\r' | tail -30 | tr '\n' '|' | head -c 2000)"
@@ -1147,6 +1147,96 @@ run_browser() {
 # The Scores build carries a manifest rebuilt from a published APK, so the launch itself is the test:
 # fresh install, one launch, nothing rotated, and the first minute of the log read for a fatal line.
 
+scores_checks_v75() { # the four things the owner asked to see on this build
+  local pkg=$BR_PKG i m y1
+  echo '===== scores vc75: the four checks ====='
+
+  echo '----- 1: browse two other days, force-stop, reopen today -----'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 9
+  br_capture c1-home
+  echo "-- the home: $(br_text c1-home | head -c 1200)"
+  echo "-- tappable: $(br_live c1-home | head -c 900)"
+  i=0
+  for m in $(br_live c1-home | tr ';' '\n' | grep -E 'ديسمبر|يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|[0-9]' | head -2); do
+    i=$((i+1))
+    echo "-- day $i: $m"
+    br_tap_xy "$m"
+    sleep 5
+    br_capture "c1-day$i"
+    echo "-- after day $i: $(br_text "c1-day$i" | head -c 700)"
+  done
+  if [ "$i" -eq 0 ]; then echo '-- no day control was identifiable on the home, so the two other days were not browsed'; fi
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 2
+  br_capture c1-reopen2s
+  echo "-- at about 2s after the reopen: $(br_text c1-reopen2s | head -c 700)"
+  sleep 4
+  br_capture c1-reopen6s
+  echo "-- at about 6s after the reopen: $(br_text c1-reopen6s | head -c 700)"
+  echo "-- the loading wording on the reopen: $(br_text c1-reopen2s | grep -aoE 'جاري التحميل|جاري التحديث|تحميل|انتظر' | tr '\n' '|')"
+
+  echo '----- 2: airplane mode, open, then the network back -----'
+  adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
+  sleep 3
+  echo "-- airplane mode is: $(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')"
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 8
+  br_capture c2-offline
+  echo "-- offline the screen says: $(br_text c2-offline | head -c 900)"
+  echo "-- the offline wording: $(br_text c2-offline | grep -aoE 'مفيش نت|لا يوجد اتصال|خطأ|حاول|إعادة' | tr '\n' '|')"
+  adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
+  echo "-- airplane mode after: $(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')"
+  for i in 1 2 3; do
+    sleep 5
+    br_capture "c2-back$i"
+    echo "-- +$((i*5))s after the network came back: $(br_text "c2-back$i" | head -c 700)"
+  done
+
+  echo '----- 3: cold open, one minute, the top row and the last-updated time -----'
+  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+  sleep 2
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  for i in 1 2 3 4 5; do
+    sleep 12
+    br_capture "c3-$i"
+    y1=$(br_live "c3-$i" | tr ';' '\n' | head -1)
+    echo "-- c3 +$((i*12))s first row: $y1"
+    echo "-- c3 +$((i*12))s last-updated: $(br_text "c3-$i" | grep -aoE 'آخر تحديث[^|]{0,40}' | head -1)"
+    echo "-- c3 +$((i*12))s screen: $(br_text "c3-$i" | head -c 500)"
+  done
+
+  echo '----- 4: kill the network during a live match, count the «مفيش نت» toasts -----'
+  m=$(br_find "c3-5" 'مباشر|LIVE|مباراة')
+  if [ -n "$m" ]; then
+    echo "-- opening a live entry: $m"
+    br_tap_xy "$m"
+    sleep 8
+    br_capture c4-match
+    echo "-- the match screen: $(br_text c4-match | head -c 900)"
+  else
+    echo '-- no live match entry on the screen, so the network was killed on whatever screen is open'
+    br_capture c4-match
+  fi
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  adb shell cmd connectivity airplane-mode enable >/dev/null 2>&1 || true
+  echo '-- the network is off now; watching for 60 seconds'
+  for i in 1 2 3 4 5 6; do
+    sleep 10
+    br_capture "c4-$i"
+    echo "-- c4 +$((i*10))s screen: $(br_text "c4-$i" | head -c 400)"
+  done
+  echo "-- every toast or net line in the log: $(adb logcat -d -b all -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'toast|مفيش نت|no internet|UnknownHost|ConnectException' | tail -30 | tr '\n' '|' | head -c 1800)"
+  echo "-- how many net toasts: $(adb logcat -d -b all -v brief 2>/dev/null | tr -d '\r' | grep -ac 'مفيش نت')"
+  adb shell cmd connectivity airplane-mode disable >/dev/null 2>&1 || true
+  echo "-- airplane mode after: $(adb shell settings get global airplane_mode_on 2>/dev/null | tr -d '\r')"
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+}
+
 run_scores() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
   echo '===== scores review: a rebuilt manifest, a fresh launch, and the first minute ====='
@@ -1161,8 +1251,22 @@ run_scores() {
   vc=$(printf '%s' "$line" | cut -d'|' -f5)
   apk="$dir/scores.apk"
   echo "APK: $url"
-  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
-    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  case "$url" in
+    local:apk:*)
+      local pre="${url#local:apk:}"
+      echo "APK: joined from $pre.part* (the unpublished build, kept inside this private repository)"
+      cat "$pre".part* > "$apk" || { echo '-- FAIL: the parts could not be joined'; return 1; }
+      ;;
+    local:xz:*)
+      local pre="${url#local:xz:}"
+      cat "$pre".part* > "$dir/scores.xz" || { echo '-- FAIL: the parts could not be joined'; return 1; }
+      xz -dc "$dir/scores.xz" > "$apk" || { echo '-- FAIL: the xz would not decompress'; return 1; }
+      ;;
+    *)
+      curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+        || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+      ;;
+  esac
   echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
   if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
     echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
@@ -1208,6 +1312,7 @@ run_scores() {
   adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
 
+  scores_checks_v75 || ok=no
   echo '----- a match or a league -----'
   m=$(br_find sc-home 'الدوري|المباريات|مباراة|الترتيب|الجدول|هدافين|League|Matches')
   if [ -n "$m" ]; then
