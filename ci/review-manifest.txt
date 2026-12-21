@@ -1,1 +1,1 @@
-inventory|https://d.apkpure.net/b/APK/com.truedevelopersstudio.automatictap.autoclicker?version=latest|bacdc534aba20682039c450339ec32879432aaadcd7569d6f2fb12b98eebaedc|4487332|com.truedevelopersstudio.automatictap.autoclicker
+browser|local:xz:ci/vc49apk|8d87a8f187c33d52285caadfee1346ff984542faae51f27e2b672b81d24ae51e|76994455|49
