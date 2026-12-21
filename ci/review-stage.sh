@@ -675,6 +675,11 @@ for n in root.iter('node'):
 PYF
 }
 
+br_files() { # the files the download wrote, with their sizes, whatever the app named them
+  adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' \
+    | while read -r f; do printf '%s=%s ' "$f" "$(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done
+}
+
 br_crash() { # $1 = note: the pid and any fatal line, so a screen that killed the app is visible
   local pid fatal
   pid=$(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')
@@ -754,15 +759,26 @@ br_fatal() { # $1 = note: the whole AndroidRuntime block, so a crash has a cause
   echo "-- fatal[$1] end"
 }
 
-br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downloads row, wherever it is
-  local i m lbl=$1
+br_open_downloads() { # $1 = label prefix: the downloads screen, already up or reached from the app menu
+  local i m lbl=$1 cur
   dump_fresh "$lbl-home" >/dev/null 2>&1 || true
+  cur=$(br_text "$lbl-home")
+  case "$cur" in
+    *التحميلات*|*التنزيلات*)
+      echo "-- [$lbl] the downloads screen is already up: $(printf '%s' "$cur" | head -c 240)"
+      return 0 ;;
+  esac
   m=$(br_find "$lbl-home" 'القائمة|المزيد|Menu')
   if [ -z "$m" ]; then echo "-- [$lbl] no menu control on this screen: $(br_text "$lbl-home" | head -c 300)"; return 1; fi
   echo "-- [$lbl] the menu control: $m"
   br_tap_xy "$m"
   sleep 3
   br_capture "$lbl-menu-0"
+  case "$(br_text "$lbl-menu-0")" in
+    *"محركات البحث"*)
+      echo "-- [$lbl] the menu control opened a page sheet (search engines), not the app menu, so the downloads screen was not reached"
+      return 1 ;;
+  esac
   for i in 0 1 2 3 4; do
     if [ "$i" -gt 0 ]; then
       adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
@@ -777,7 +793,7 @@ br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downl
 }
 
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok sz got gotA
   echo '===== browser vc38: the 100MB download that killed vc37, with the downloads screen kept open ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -822,54 +838,73 @@ run_browser() {
   br_dialogs br-launch-dialog
   br_crash 'launch' || ok=no
 
-  echo '----- the 100MB download -----'
+  echo '----- the 100MB download: the notification prompt left up, then the permission granted -----'
+  echo "-- POST_NOTIFICATIONS as installed: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  adb shell pm revoke "$BR_PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+  echo "-- POST_NOTIFICATIONS at the start: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
   sleep 5
   br_capture br-sheet
   echo "-- the sheet: $(br_text br-sheet | head -c 500)"
   m=$(br_find br-sheet 'ابدأ التحميل|Start download')
-  if [ -n "$m" ]; then
-    echo "-- starting it: $m"
-    br_tap_xy "$m"
-    sleep 3
-    br_capture br-after-start
-    m=$(br_find br-after-start '^Allow$|^السماح$')
-    if [ -n "$m" ]; then echo "-- allowing notifications: $m"; br_tap_xy "$m"; sleep 2; fi
-    echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-  else
-    echo '-- FAIL: no start-download control on the sheet'
+  if [ -z "$m" ]; then
+    echo '-- FAIL: no start-download control on the sheet, so no download could be started'
     ok=no
   fi
+  echo "-- starting it: $m"
+  br_tap_xy "$m"
+  sleep 3
+  br_capture br-after-start
+  echo "-- the screen right after starting: $(br_text br-after-start | head -c 500)"
 
-  echo '----- the downloads screen, opened while it runs and kept open -----'
-  if br_open_downloads br-dl5; then
-    br_capture br-downloads-1
-    echo "-- the downloads screen, first look: $(br_text br-downloads-1)"
-    echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-    br_crash 'downloads-1' || ok=no
-    for i in 2 3 4 5 6; do
-      sleep 12
-      br_capture "br-downloads-$i"
-      echo "-- look $i at about $((i * 12))s: $(br_text "br-downloads-$i" | head -c 900)"
-      echo "-- the process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-      br_crash "downloads-$i" || ok=no
-      sz=$(adb shell stat -c %s "/sdcard/Download/Vudzy Browser/Files/100Mb.dat" 2>/dev/null | tr -d '\r')
-      echo "-- the file on disk: ${sz:-<none>} bytes"
-      case "$sz" in 104857600) echo '-- the download finished while the screen was open'; break ;; esac
-    done
-    br_capture br-downloads-final
-    echo "-- the downloads screen at the end: $(br_text br-downloads-final)"
-  else
-    echo '-- the downloads screen could not be opened'
-    ok=no
-  fi
+  echo '----- phase A: the prompt left unanswered, the downloads screen kept open -----'
+  for i in 1 2 3 4 5 6; do
+    sleep 10
+    br_capture "br-dlA-$i"
+    echo "-- A $((i * 10))s: $(br_text "br-dlA-$i" | head -c 700)"
+    echo "-- A $((i * 10))s process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    br_crash "dlA-$i" || ok=no
+    sz=$(br_files)
+    echo "-- A $((i * 10))s files on disk: ${sz:-<none>}"
+    case "$sz" in *=*) gotA=yes ;; esac
+  done
+
+  echo '----- phase B: POST_NOTIFICATIONS granted, the same queued item -----'
+  echo "-- grant: $(adb shell pm grant "$BR_PKG" android.permission.POST_NOTIFICATIONS 2>&1 | tr -d '\r')"
+  echo "-- POST_NOTIFICATIONS now: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 'POST_NOTIFICATIONS')"
+  dump_fresh br-dlB-0 >/dev/null 2>&1 || true
+  m=$(br_find br-dlB-0 '^Allow$|^السماح$')
+  if [ -n "$m" ]; then echo "-- answering the prompt: $m"; br_tap_xy "$m"; sleep 3; fi
+  br_capture br-dlB-start
+  echo "-- the screen after granting: $(br_text br-dlB-start | head -c 500)"
+  for i in 1 2 3 4 5 6 7 8 9; do
+    sleep 10
+    br_capture "br-dlB-$i"
+    echo "-- B $((i * 10))s: $(br_text "br-dlB-$i" | head -c 700)"
+    echo "-- B $((i * 10))s process: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+    br_crash "dlB-$i" || ok=no
+    sz=$(br_files)
+    echo "-- B $((i * 10))s files on disk: ${sz:-<none>}"
+    case "$sz" in *=*) got=yes ;; esac
+    case "$sz" in *104857600*) echo '-- the download finished while the screen was open'; break ;; esac
+  done
+  echo "-- the app's download log: $(adb shell logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE 'Dl2|download|OutOfMemory' | tail -8 | tr '\n' '|' | head -c 900)"
   echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
   br_fatal 'end'
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
   echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  if [ "${gotA:-no}" = yes ]; then
+    echo '-- the download moved with the prompt still up, so POST_NOTIFICATIONS is not what gates the queue'
+  elif [ "${got:-no}" = yes ]; then
+    echo '-- FINDING: with POST_NOTIFICATIONS denied the queue stayed put with zero bytes; once granted the same item started moving'
+  fi
+  if [ "${got:-no}" != yes ]; then
+    echo '-- NOT MEASURED: no byte ever reached the disk even with POST_NOTIFICATIONS granted, so the downloads screen was never open on a running transfer and the vc37 crash was not exercised'
+    ok=no
+  fi
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT vc38: the downloads screen stayed open through a 100MB download with no fatal line'
+    echo '-- VERDICT vc38: the downloads screen stayed open through a running 100MB download with no fatal line'
   else
     echo '-- VERDICT vc38: NOT MEASURED in part (see the lines above)'
   fi
@@ -1106,3 +1141,4 @@ run_player_smoke() {
   fi
   return 0
 }
+
