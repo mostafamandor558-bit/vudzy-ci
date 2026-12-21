@@ -464,6 +464,10 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
 
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player
+  if grep -q '^scores|' ci/review-manifest.txt 2>/dev/null; then
+    run_scores
+    return $?
+  fi
   if grep -q '^browser|' ci/review-manifest.txt 2>/dev/null; then
     run_browser
     return $?
@@ -851,5 +855,125 @@ run_browser() {
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
   echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   echo '-- browser review finished'
+  return 0
+}
+
+# ---- scores review --------------------------------------------------------
+# The Scores build carries a manifest rebuilt from a published APK, so the launch itself is the test:
+# fresh install, one launch, nothing rotated, and the first minute of the log read for a fatal line.
+
+run_scores() {
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
+  echo '===== scores review: a rebuilt manifest, a fresh launch, and the first minute ====='
+  line=$(grep -m1 '^scores|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then
+    echo '-- FAIL: ci/review-manifest.txt has no scores line, so nothing could be measured'
+    return 1
+  fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  vc=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/scores.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-delay 3 --retry-all-errors --max-time 600 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the build the manifest names'
+    return 1
+  fi
+  before=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  echo "-- install: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  after=$(adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sort)
+  BR_PKG=$(br_pkg "$before" "$after")
+  echo "-- the package this install added: ${BR_PKG:-<none>}"
+  if [ -z "$BR_PKG" ]; then echo '-- FAIL: no new package appeared, so nothing can be measured'; return 1; fi
+  installed=$(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-scores.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-scores.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $BR_PKG versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
+  if [ "${devsha:-}" != "$sha" ] || [ "$installed" != "$vc" ]; then
+    echo '-- BUILD MISMATCH: the device is not running the file in the manifest, so this run proves nothing'
+    return 1
+  fi
+  echo '-- the device is running exactly the build the manifest names'
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  echo "-- what the manifest declares: $(adb shell dumpsys package "$BR_PKG" 2>/dev/null | tr -d '\r' | sed -n '/requested permissions:/,/install permissions:/p' | grep -oE 'android\.permission\.[A-Z_]+' | sort -u | tr '\n' ' ')"
+  echo "-- the launcher activity: $(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER "$BR_PKG" 2>/dev/null | tr -d '\r' | tail -1)"
+
+  adb logcat -b all -c >/dev/null 2>&1 || true
+  echo '----- the fresh launch -----'
+  adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture sc-home
+  echo "-- the home screen says: $(br_text sc-home | head -c 1200)"
+  echo "-- tappable on it: $(br_live sc-home)"
+  br_crash 'launch' || ok=no
+
+  echo '----- the first minute -----'
+  for i in 1 2 3; do
+    sleep 15
+    br_capture "sc-minute-$i"
+    echo "-- at about $((10 + i * 15))s the screen says: $(br_text "sc-minute-$i" | head -c 600)"
+    br_crash "minute-$i" || ok=no
+  done
+  echo "-- the fatal block, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A40 'FATAL EXCEPTION' | tail -45 | sed 's/^/   /'
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$BR_PKG" | tail -6 | tr '\n' '|' | head -c 800)"
+
+  echo '----- a match or a league -----'
+  m=$(br_find sc-home 'الدوري|المباريات|مباراة|الترتيب|الجدول|هدافين|League|Matches')
+  if [ -n "$m" ]; then
+    echo "-- tapping: $m"
+    br_tap_xy "$m"
+    sleep 6
+    br_capture sc-match
+    echo "-- the screen says: $(br_text sc-match | head -c 1500)"
+    echo "-- tappable there: $(br_live sc-match)"
+    br_crash 'match' || ok=no
+  else
+    echo '-- no match or league control on the home screen'
+    ok=no
+  fi
+
+  echo '----- the team widget, if the launcher will take it -----'
+  adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  sleep 3
+  br_capture sc-launcher
+  echo "-- the launcher says: $(br_text sc-launcher | head -c 300)"
+  adb shell input swipe 540 1200 540 1200 1200 >/dev/null 2>&1 || true
+  sleep 3
+  br_capture sc-longpress
+  echo "-- after a long press: $(br_text sc-longpress | head -c 400)"
+  m=$(br_find sc-longpress 'الودجات|Widgets|ودجات|الودجت')
+  if [ -n "$m" ]; then
+    echo "-- the widgets entry: $m"
+    br_tap_xy "$m"
+    sleep 3
+    br_capture sc-widgets
+    echo "-- the widget list: $(br_text sc-widgets | head -c 800)"
+    echo "-- tappable in it: $(br_live sc-widgets)"
+    m=$(br_find sc-widgets 'Scores|فودزي|Vudzy|النتائج')
+    if [ -n "$m" ]; then
+      echo "-- the app's widget group: $m"
+      br_tap_xy "$m"
+      sleep 3
+      br_capture sc-widget-group
+      echo "-- the widgets it offers: $(br_text sc-widget-group | head -c 800)"
+      echo "-- tappable: $(br_live sc-widget-group)"
+    fi
+  else
+    echo '-- the launcher offered no widgets entry'
+  fi
+  echo "-- the fatal block after the widget attempt, if any:"
+  adb logcat -d -v threadtime 2>/dev/null | tr -d '\r' | grep -a -A30 'FATAL EXCEPTION' | tail -32 | sed 's/^/   /'
+  echo "-- the app process at the end: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
+  if [ "${ok:-yes}" = yes ]; then
+    echo '-- VERDICT scores: installed, launched, the home and a match screen drew, and the first minute logged no fatal line'
+  else
+    echo '-- VERDICT scores: NOT MEASURED in part (see the lines above)'
+  fi
   return 0
 }
