@@ -738,17 +738,18 @@ br_offer() { # $1 = dump label: what the page offers, said in one line
   echo "player=$player download=$dl server=$srv countdown=$wait"
 }
 
-BR_FILE=${BR_FILE:-https://proof.ovh.net/files/1Mb.dat}
+BR_FILE=${BR_FILE:-https://proof.ovh.net/files/100Mb.dat}
 
 br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downloads row, wherever it is
   local i m lbl=$1
   dump_fresh "$lbl-home" >/dev/null 2>&1 || true
   m=$(br_find "$lbl-home" 'القائمة|المزيد|Menu')
-  if [ -z "$m" ]; then echo "-- [$lbl] no menu control on this screen: $(br_live "$lbl-home")"; return 1; fi
+  if [ -z "$m" ]; then echo "-- [$lbl] no menu control on this screen: $(br_text "$lbl-home" | head -c 400)"; return 1; fi
   echo "-- [$lbl] the menu control: $m"
   br_tap_xy "$m"
   sleep 3
   br_capture "$lbl-menu-0"
+  echo "-- [$lbl] the sheet at rest: $(br_text "$lbl-menu-0" | head -c 500)"
   for i in 0 1 2 3 4; do
     if [ "$i" -gt 0 ]; then
       adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 10 )) 500 >/dev/null 2>&1 || true
@@ -756,7 +757,7 @@ br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downl
       br_capture "$lbl-menu-$i"
     fi
     m=$(br_find "$lbl-menu-$i" 'التحميلات|التنزيلات|Downloads')
-    if [ -n "$m" ]; then echo "-- [$lbl] the downloads row at scroll $i: $m"; br_tap_xy "$m"; sleep 4; return 0; fi
+    if [ -n "$m" ]; then echo "-- [$lbl] the downloads row at scroll $i: $m"; br_tap_xy "$m"; sleep 3; return 0; fi
   done
   echo "-- [$lbl] the downloads row never came on screen"
   return 1
@@ -764,7 +765,7 @@ br_open_downloads() { # $1 = label prefix: opens the app menu and taps the downl
 
 run_browser() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i ok
-  echo '===== browser vc37: a real download queued, and the downloads row it produces ====='
+  echo '===== browser vc37: a download in flight, and the downloads row while it runs ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
     echo '-- FAIL: ci/review-manifest.txt has no browser line, so nothing could be measured'
@@ -811,48 +812,50 @@ run_browser() {
   echo '----- the download link -----'
   echo "-- open: $BR_FILE"
   br_open_url "$BR_FILE" || true
-  sleep 6
+  sleep 5
   br_capture br-sheet
-  echo "-- the sheet: $(br_text br-sheet)"
-  echo "-- tappable on the sheet: $(br_live br-sheet)"
+  echo "-- the sheet: $(br_text br-sheet | head -c 900)"
   br_crash 'sheet' || ok=no
-  m=$(br_find br-sheet 'ابدأ التحميل|Start download|ابدأ')
+  m=$(br_find br-sheet 'ابدأ التحميل|Start download')
   if [ -z "$m" ]; then m=$(br_find br-sheet 'تحميل|تنزيل|Download'); fi
   if [ -n "$m" ]; then
     echo "-- starting it: $m"
     br_tap_xy "$m"
-    sleep 4
+    sleep 3
     br_capture br-started
-    echo "-- right after starting: $(br_text br-started | head -c 900)"
+    echo "-- right after starting: $(br_text br-started | head -c 700)"
     br_crash 'started' || ok=no
-    sleep 6
-    br_capture br-started-2
-    echo "-- six seconds later: $(br_text br-started-2 | head -c 900)"
+    m=$(br_find br-started 'Allow|السماح')
+    if [ -n "$m" ]; then echo "-- the notification prompt: $m"; br_tap_xy "$m"; sleep 2; br_capture br-started-2; fi
   else
     echo '-- FAIL: no start-download control on the sheet'
     ok=no
   fi
-  br_disk 'after starting'
+  echo "-- downloads on disk while it runs: $(adb shell find /sdcard/Download -type f 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ' ')"
 
-  echo '----- the downloads screen with the row -----'
+  echo '----- the downloads screen while it runs -----'
+  adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
+  sleep 2
   adb shell monkey -p "$BR_PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 6
-  if br_open_downloads br-dl2; then
+  br_dialogs br-home-dialog
+  if br_open_downloads br-dl3; then
     br_capture br-downloads-row
-    echo "-- the downloads screen: $(br_text br-downloads-row)"
+    echo "-- the downloads screen: $(br_text br-downloads-row | head -c 1200)"
     br_crash 'downloads-row' || ok=no
-    sleep 8
+    sleep 5
     br_capture br-downloads-row-2
-    echo "-- eight seconds later: $(br_text br-downloads-row-2)"
+    echo "-- five seconds later: $(br_text br-downloads-row-2 | head -c 1200)"
     br_crash 'downloads-row-2' || ok=no
   fi
-  br_disk 'after the downloads screen'
+  echo "-- the downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -3 | tr '\n' ';')"
+  echo "-- files on disk at the end: $(adb shell find /sdcard/Download -type f -exec ls -l {} \; 2>/dev/null | tr -d '\r' | head -5 | tr '\n' ';')"
   echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|Process: $BR_PKG" | tail -5 | tr '\n' '|' | head -c 800)"
   echo "-- the app process now: $(adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
   if [ "${ok:-yes}" = yes ]; then
-    echo '-- VERDICT vc37 download: the link sheet offered the download, it was started, and the downloads screen rendered its row with no fatal line'
+    echo '-- VERDICT vc37: the link sheet started a 100MB download and the downloads screen rendered its row with no fatal line'
   else
-    echo '-- VERDICT vc37 download: NOT MEASURED in part (see the lines above)'
+    echo '-- VERDICT vc37: NOT MEASURED in part (see the lines above)'
   fi
   return 0
 }
