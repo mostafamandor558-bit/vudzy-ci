@@ -507,10 +507,9 @@ run_review() {
 }
 
 # ---- browser review -------------------------------------------------------
-# The browser build has to download a direct .mp4 link instead of playing it in the tab, keep
-# ordinary page links browsing normally, and say what it asked for on first run.
-# The URL is the archive.org details page named by the owner; the file is a public-domain film,
-# nothing of ours is fetched or stored.
+# The browser build has to send a direct .mp4 link to its download sheet and land a real file,
+# keep ordinary page links browsing, and say what it asked for on first run.
+# The page is the archive.org details page the owner named; the file is a public-domain film.
 BR_URL=${BR_URL:-https://archive.org/details/BigBuckBunny_124}
 BR_MP4=${BR_MP4:-https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4}
 
@@ -545,14 +544,15 @@ print(' ; '.join(out))
 PYB
 }
 
-br_find() { # $1 = dump label, $2 = regex: prints "x|y|clickable|text" of the first node that matches
-  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" <<'PYF'
+br_find() { # $1 = dump label, $2 = regex: prints "x|y|clickable|text" of the first node laid out on screen
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" "${W:-1080}" "${H:-1920}" <<'PYF'
 import sys, re, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
 except Exception:
     raise SystemExit(0)
 pat = re.compile(sys.argv[2], re.I)
+w = int(sys.argv[3]); h = int(sys.argv[4])
 for n in root.iter('node'):
     hay = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
     if not hay or not pat.search(hay):
@@ -562,12 +562,22 @@ for n in root.iter('node'):
         x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
     except Exception:
         continue
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
     if x2 - x1 < 8 or y2 - y1 < 8:
         continue                      # a hidden menu entry or an unlaid-out virtual node
-    print('%d|%d|%s|%s' % ((x1 + x2) // 2, (y1 + y2) // 2,
-                           'C' if n.get('clickable') == 'true' else '-', hay[:70]))
+    if cx < 0 or cx > w or cy < 120 or cy > h - 120:
+        continue                      # real bounds, but not on this screen
+    print('%d|%d|%s|%s' % (cx, cy, 'C' if n.get('clickable') == 'true' else '-', hay[:70]))
     raise SystemExit(0)
 PYF
+}
+
+br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
+  local x y
+  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
+  echo "-- tap ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 2
 }
 
 br_heading() { # $1 = dump label: the longest text on the page, so a navigation is visible
@@ -586,14 +596,14 @@ print(best[:160])
 PYH
 }
 
-br_live() { # $1 = dump label: the clickable nodes that are actually on screen, so a dead tap is visible
-  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${H:-1920}" <<'PYL'
+br_live() { # $1 = dump label: the clickable nodes laid out on this screen, so a dead tap is visible
+  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${W:-1080}" "${H:-1920}" <<'PYL'
 import sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
 except Exception:
     print('<no dump>'); raise SystemExit(0)
-h = int(sys.argv[2]); out = []
+w = int(sys.argv[2]); h = int(sys.argv[3]); out = []
 for n in root.iter('node'):
     t = (n.get('text') or '').strip(); d = (n.get('content-desc') or '').strip()
     if not (t or d) or n.get('clickable') != 'true':
@@ -603,19 +613,12 @@ for n in root.iter('node'):
         x1, y1, x2, y2 = [int(v) for v in b.replace('][', ',').strip('[]').split(',')]
     except Exception:
         continue
-    if x2 - x1 < 8 or y2 - y1 < 8 or y2 > h:
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    if x2 - x1 < 8 or y2 - y1 < 8 or cx > w or cy > h:
         continue
-    out.append('%s|%s' % ((t or d)[:40], b))
+    out.append('%s@%d,%d' % ((t or d)[:34], cx, cy))
 print(' ; '.join(out)[:900])
 PYL
-}
-
-br_tap_xy() { # $1 = "x|y|clickable|text": taps it and says what was tapped
-  local x y
-  x=$(printf '%s' "$1" | cut -d'|' -f1); y=$(printf '%s' "$1" | cut -d'|' -f2)
-  echo "-- tap ($x,$y) «$(printf '%s' "$1" | cut -d'|' -f4-)»"
-  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
-  sleep 2
 }
 
 br_dialogs() { # $1 = label prefix: dismiss first-run permission and consent dialogs, saying what each asked
@@ -624,53 +627,17 @@ br_dialogs() { # $1 = label prefix: dismiss first-run permission and consent dia
     l="$1-$i"; dump_fresh "$l" >/dev/null 2>&1 || true
     p=$(br_all "$l")
     case "$p" in
-      *Allow*|*السماح*|*أثناء\ استخدام*|*موافق*|*حسنًا*|*حسنا*|*Got\ it*|*OK*|*تخطي*|*ابدأ*|*تم*) ;;
+      *Allow*|*السماح*|*أثناء\ استخدام*|*Got\ it*|*تخطي*|*ابدأ*) ;;
       *) return 0 ;;
     esac
     echo "-- dialog[$l]: $(printf '%s' "$p" | head -c 800)"
     capture "$l"
-    if ! pr_tap "$l" '^(Allow|السماح|أثناء استخدام التطبيق|While using the app|موافق|حسنًا|حسنا|Got it|OK|تخطي|ابدأ|تم|استمرار)$'; then
+    if ! pr_tap "$l" '^(Allow|السماح|أثناء استخدام التطبيق|While using the app|Got it|OK|تخطي|ابدأ|تم|استمرار)$'; then
       echo "-- dialog[$l] no button was tapped"
       return 0
     fi
     sleep 2
   done
-}
-
-br_scroll_find() { # $1 = label prefix, $2 = regex, $3 = max scrolls: scrolls until the match is on screen
-  local i m y
-  for i in $(seq 0 "${3:-8}"); do
-    dump_fresh "$1-$i" >/dev/null 2>&1 || true
-    m=$(br_find "$1-$i" "$2")
-    y=$(printf '%s' "$m" | cut -d'|' -f2)
-    if [ -n "$m" ] && [ -n "$y" ] && [ "$y" -gt 120 ] 2>/dev/null && [ "$y" -lt $(( ${H:-1920} - 120 )) ]; then
-      printf '%s|%s\n' "$i" "$m"; return 0
-    fi
-    echo "-- [$1] scroll $i: /$2/ -> ${m:-<not in the dump>}; on screen: $(br_live "$1-$i")"
-    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 3 / 4 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} / 4 )) 300 >/dev/null 2>&1 || true
-    sleep 2
-  done
-  return 1
-}
-
-br_disk() { # $1 = note: what the device holds, so a real file is proven with its size
-  echo "-- disk[$1] /sdcard/Download: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';')"
-  echo "-- disk[$1] bigbuck files: $(adb shell find /sdcard -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | tr '\n' ' ')"
-  echo "-- disk[$1] media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -6 | tr '\n' ';')"
-  echo "-- disk[$1] app storage: $(adb shell find /data/data/$BR_PKG /sdcard/Android/data/$BR_PKG -iname '*.mp4' -o -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | head -6 | tr '\n' ' ')"
-  echo "-- disk[$1] sizes: $(adb shell find /data/data/$BR_PKG /sdcard -iname '*.mp4' 2>/dev/null | tr -d '\r' | head -6 | while read -r f; do echo "$f $(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done | tr '\n' ';')"
-}
-
-br_downloads_screen() { # $1 = label prefix: whatever the app calls its downloads list
-  local m
-  dump_fresh "$1" >/dev/null 2>&1 || true
-  m=$(br_find "$1" 'التنزيلات|التنزيل|Downloads|Download|تحميل')
-  if [ -z "$m" ]; then echo "-- [$1] no downloads control on this screen: $(br_all "$1" | head -c 700)"; return 1; fi
-  echo "-- [$1] downloads control: $m"
-  br_tap_xy "$m"
-  sleep 3
-  capture "$1-open"
-  return 0
 }
 
 br_open_url() { # $1 = url: opens it in the app under test, falling back to typing it in the app's own bar
@@ -685,7 +652,7 @@ br_open_url() { # $1 = url: opens it in the app under test, falling back to typi
   sleep 8
   br_dialogs br-launch-dialog
   capture br-launch
-  m=$(br_find br-launch 'Search|بحث|URL|عنوان|أدخل|اكتب|اكتب عنوان')
+  m=$(br_find br-launch 'Search|بحث|URL|عنوان|أدخل|اكتب')
   if [ -z "$m" ]; then echo "-- no URL control on the app's first screen: $(br_all br-launch | head -c 800)"; return 1; fi
   echo "-- the URL control: $m"
   br_tap_xy "$m"
@@ -695,8 +662,41 @@ br_open_url() { # $1 = url: opens it in the app under test, falling back to typi
   return 0
 }
 
+br_scroll_to() { # $1 = label prefix, $2 = regex, $3 = max swipes: scrolls the page until the match is on screen
+  local i m y
+  for i in $(seq 0 "${3:-10}"); do
+    dump_fresh "$1-$i" >/dev/null 2>&1 || true
+    m=$(br_find "$1-$i" "$2")
+    if [ -n "$m" ]; then printf '%s\n' "$m"; return 0; fi
+    echo "-- [$1] scroll $i: /$2/ not on screen; tappable now: $(br_live "$1-$i")" >&2
+    adb shell input swipe $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 8 / 10 )) $(( ${W:-1080} / 2 )) $(( ${H:-1920} * 2 / 10 )) 800 >/dev/null 2>&1 || true
+    sleep 2
+  done
+  return 1
+}
+
+br_disk() { # $1 = note: what the device holds, so a real file is proven with its size
+  echo "-- disk[$1] /sdcard/Download: $(adb shell ls -l /sdcard/Download 2>/dev/null | tr -d '\r' | tr '\n' ';')"
+  echo "-- disk[$1] any mp4 or bigbuck: $(adb shell find /sdcard /data/data/$BR_PKG -iname '*.mp4' -o -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | head -8 | tr '\n' ' ')"
+  echo "-- disk[$1] sizes: $(adb shell find /sdcard /data/data/$BR_PKG -iname '*.mp4' -o -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | head -8 | while read -r f; do printf '%s=%s ' "$f" "$(adb shell stat -c %s "$f" 2>/dev/null | tr -d '\r')"; done)"
+  echo "-- disk[$1] downloads media store: $(adb shell content query --uri content://media/external/downloads --projection _display_name:_size 2>/dev/null | tr -d '\r' | tail -4 | tr '\n' ';')"
+}
+
+br_downloads_screen() { # $1 = label prefix: whatever the app calls its downloads list
+  local m
+  dump_fresh "$1" >/dev/null 2>&1 || true
+  m=$(br_find "$1" 'التنزيلات|التنزيل|Downloads|تحميل')
+  if [ -z "$m" ]; then echo "-- [$1] no downloads control on this screen; tappable now: $(br_live "$1")"; return 1; fi
+  echo "-- [$1] downloads control: $m"
+  br_tap_xy "$m"
+  sleep 3
+  capture "$1-open"
+  echo "-- [$1] the downloads screen says: $(br_all "$1-open" | head -c 900)"
+  return 0
+}
+
 run_browser() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m i found
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha before after m found i
   echo '===== browser review: a .mp4 link must download, not play in the tab ====='
   line=$(grep -m1 '^browser|' ci/review-manifest.txt 2>/dev/null)
   if [ -z "$line" ]; then
@@ -738,17 +738,16 @@ run_browser() {
   br_open_url "$BR_URL" || true
   echo "-- focus after the first launch: $(pr_focus)"
   capture br-first-run
-  echo "-- [$] first run screen: $(br_all br-first-run | head -c 1200)"
   br_dialogs br-dialog
   br_perms 'after first run'
   capture br-after-dialogs
-  echo "-- focus after the dialogs: $(pr_focus)"
-
-  echo '----- 1: the .mp4 link under DOWNLOAD OPTIONS -----'
   adb root >/dev/null 2>&1 || true
   adb wait-for-device >/dev/null 2>&1 || true
-  echo "-- heading before the hunt: $(br_heading br-after-dialogs)"
-  m=$(br_find br-after-dialogs 'Close banner|Close Banner|إغلاق')
+  echo "-- heading after the first run: $(br_heading br-after-dialogs)"
+  echo "-- tappable on the first screen: $(br_live br-after-dialogs)"
+
+  echo '----- 1: the .mp4 link under DOWNLOAD OPTIONS -----'
+  m=$(br_find br-after-dialogs 'Close banner|Close Banner')
   if [ -n "$m" ]; then
     echo "-- the donation banner is up; closing it: $m"
     br_tap_xy "$m"
@@ -757,70 +756,75 @@ run_browser() {
   else
     echo '-- no donation banner on screen'
   fi
-  if found=$(br_scroll_find br-page 'H\.264|CINEPACK|MPEG4|512Kb|\.mp4' 12); then
-    echo "-- found at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
+  found=""
+  if m=$(br_scroll_to br-page '^H\.264$|^H\.264|CINEPACK|512Kb MPEG4|\.mp4$' 12); then
+    found=$m
+    echo "-- the download row is on screen: $found"
+    br_tap_xy "$found"
+    capture br-after-mp4-tap
+    echo "-- straight after tapping the .mp4 row: $(br_all br-after-mp4-tap | head -c 1500)"
   else
-    echo '-- the page never showed a download row on screen; falling back to opening the .mp4 by URL'
+    echo '-- the download row never came on screen, so the .mp4 is opened by its own URL instead'
     echo "-- the screen at the last scroll: $(br_all br-page-12 | head -c 1200)"
-    capture br-page-nolink
+    capture br-page-norow
     echo "-- open by URL: $BR_MP4"
     adb shell am start -a android.intent.action.VIEW -d "$BR_MP4" -p "$BR_PKG" 2>&1 | tr -d '\r' | sed 's/^/-- am: /'
     sleep 8
     capture br-mp4-by-url
-    echo "-- after opening the .mp4 by URL: $(br_all br-mp4-by-url | head -c 1200)"
-    echo "-- focus after the .mp4 URL: $(pr_focus)"
-    br_disk 'straight after the .mp4 URL'
-    found=""
+    echo "-- after opening the .mp4 by URL: $(br_all br-mp4-by-url | head -c 1500)"
+    echo "-- heading after the .mp4 URL: $(br_heading br-mp4-by-url)"
   fi
-  if [ -n "$found" ]; then
-  m=$(br_find "br-page-$(printf '%s' "$found" | cut -d'|' -f1)" 'H\.264|CINEPACK|MPEG4|512Kb|\.mp4')
-  if [ -z "$m" ]; then m=$(printf '%s' "$found" | cut -d'|' -f2-); fi
-  echo "-- the download link node: $m"
-  br_tap_xy "$m"
-  capture br-after-mp4-tap
-  echo "-- [$] straight after tapping the .mp4 link: $(br_all br-after-mp4-tap | head -c 1500)"
-  echo "-- focus after the tap: $(pr_focus)"
-  m=$(br_find br-after-mp4-tap 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه')
+  echo "-- focus after the .mp4: $(pr_focus)"
+  m=$(br_find br-mp4-by-url 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه|بدء')
+  if [ -z "$m" ]; then m=$(br_find br-after-mp4-tap 'تحميل|تنزيل|Download|Save|حفظ|متابعة|متابعه|بدء'); fi
   if [ -n "$m" ]; then
     echo "-- the sheet offers: $m"
     br_tap_xy "$m"
     capture br-sheet-confirmed
-    echo "-- [$] after confirming the sheet: $(br_all br-sheet-confirmed | head -c 1200)"
+    echo "-- after confirming the sheet: $(br_all br-sheet-confirmed | head -c 1200)"
   else
-    echo '-- the screen after the tap offered no download button'
+    echo '-- no download button was offered on the screen the .mp4 produced'
   fi
-  fi
-  br_disk 'straight after the tap'
+  br_disk 'straight after the .mp4'
   echo '-- waiting for a file to appear'
-  found=""
   for i in $(seq 1 12); do
     sleep 5
-    found=$(adb shell find /sdcard -iname '*bigbuck*' -o -iname '*.mp4' 2>/dev/null | tr -d '\r' | head -3 | tr '\n' ' ')
+    found=$(adb shell find /sdcard /data/data/$BR_PKG -iname '*.mp4' -o -iname '*bigbuck*' 2>/dev/null | tr -d '\r' | head -3 | tr '\n' ' ')
     echo "-- poll $i (about $((i * 5))s): ${found:-<nothing on disk>}"
     [ -n "$found" ] && break
   done
   capture br-after-download
   br_disk 'after the wait'
   br_downloads_screen br-downloads || true
-  echo "-- focus after the downloads screen: $(pr_focus)"
 
   echo '----- 2: an ordinary page link must still browse -----'
   br_open_url "$BR_URL" || true
   br_dialogs br-page2-dialog
   capture br-page2
-  echo "-- [$] the page before tapping a page link: $(br_all br-page2 | head -c 900)"
-  if found=$(br_scroll_find br-page2link 'Animation & Cartoons|^movies$|^Movies$|^Community Video$|^About$' 8); then
-    echo "-- page link at scroll $(printf '%s' "$found" | cut -d'|' -f1): $(printf '%s' "$found" | cut -d'|' -f3-)"
-    m=$(printf '%s' "$found" | cut -d'|' -f2-)
+  echo "-- heading before the page link: $(br_heading br-page2)"
+  m=$(br_find br-page2 'Close banner|Close Banner')
+  [ -n "$m" ] && br_tap_xy "$m"
+  m=$(br_find br-page2 'Hamburger icon|Open menu|القائمة')
+  if [ -n "$m" ]; then
+    echo "-- opening the page menu: $m"
+    br_tap_xy "$m"
+    sleep 3
+    capture br-page2-menu
+    echo "-- the menu offers: $(br_live br-page2-menu)"
+    m=$(br_find br-page2-menu '^Video$|^Texts$|^Audio$|^Software$|^Images$|Wayback Machine')
+  else
+    echo '-- no menu control on the page; trying a link in the page body'
+    m=$(br_find br-page2 'Blender|Big Buck|Attribution|Creative Commons')
+  fi
+  if [ -n "$m" ]; then
+    echo "-- the page link: $m"
     br_tap_xy "$m"
     sleep 6
     capture br-page-link
-    echo "-- [$] after tapping a page link: $(br_all br-page-link | head -c 1500)"
-    echo "-- focus after the page link: $(pr_focus)"
-    echo "-- url on screen after the page link: $(br_find br-page-link 'archive\.org|https?://' || echo '<no url node>')"
     echo "-- heading after the page link: $(br_heading br-page-link)"
+    echo "-- tappable after the page link: $(br_live br-page-link)"
   else
-    echo '-- no page link was found in the dump'
+    echo '-- no page link could be tapped; nothing to report for check 2'
     capture br-page2-nolink
   fi
   echo '-- browser review finished'
