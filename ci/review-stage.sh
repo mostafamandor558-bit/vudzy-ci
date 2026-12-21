@@ -462,8 +462,108 @@ pr_screens() { # $1 = version label: the bottom row, the overflow, and the long-
   return 0
 }
 
+# ---- app inventory --------------------------------------------------------
+# A build that is not ours: install it, list every screen it declares, open each one and photograph it,
+# then press each button on its main screen one at a time and record where each lands.
+run_inventory() {
+  local line url sha size pkg apk dir=${OUT:-/tmp/ci} installed devsha acts a i m n lbl
+  echo '===== app inventory ====='
+  line=$(grep -m1 '^inventory|' ci/review-manifest.txt 2>/dev/null)
+  if [ -z "$line" ]; then echo '-- FAIL: no inventory line in the manifest'; return 1; fi
+  url=$(printf '%s' "$line" | cut -d'|' -f2)
+  sha=$(printf '%s' "$line" | cut -d'|' -f3)
+  size=$(printf '%s' "$line" | cut -d'|' -f4)
+  pkg=$(printf '%s' "$line" | cut -d'|' -f5)
+  apk="$dir/inventory.apk"
+  echo "APK: $url"
+  curl -fsSL --proto '=https' --proto-redir '=https' -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' -H 'Accept-Language: en-US,en;q=0.9' --retry 3 --retry-delay 3 --retry-all-errors --max-time 300 -o "$apk" "$url" \
+    || { echo '-- FAIL: the APK could not be downloaded'; return 1; }
+  echo "-- download: $(stat -c %s "$apk") bytes sha256=$(sha256sum "$apk" | cut -d' ' -f1) (expected $size / $sha)"
+  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
+    echo '-- BUILD MISMATCH: the downloaded file is not the APK the manifest names'; return 1
+  fi
+  echo "-- the signing material in the APK: $(unzip -l "$apk" 2>/dev/null | tr -s ' ' | grep -oE 'META-INF/[A-Za-z0-9_]+\.(RSA|DSA|EC)' | head -3 | tr '\n' ' ')"
+  echo "-- install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 \
+           | while read -r p; do adb pull "$p" "$dir/dev-inv.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-inv.apk" | cut -d' ' -f1; done)
+  echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha"
+  BR_PKG=$pkg
+  adb root >/dev/null 2>&1 || true
+  adb wait-for-device >/dev/null 2>&1 || true
+  adb shell pm disable-user --user 0 com.google.android.gms/.fonts.provider.FontsProvider >/dev/null 2>&1 || true
+
+  echo '----- the launcher screen -----'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_capture inv-launch
+  br_dialogs inv-launch-dialog
+  echo "-- the first screen: $(br_text inv-launch | head -c 1500)"
+  echo "-- tappable on it: $(br_live inv-launch)"
+  echo "-- the window on top: $(pr_focus)"
+
+  echo '----- every activity the package declares, opened one at a time -----'
+  acts=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]+" | sort -u | head -40)
+  echo "-- the components the package dump names: $(printf '%s' "$acts" | tr '\n' ' ' | head -c 900)"
+  i=0
+  for a in $acts; do
+    case "$a" in *Activity) ;; *) continue ;; esac
+    i=$((i+1))
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 1
+    echo "-- starting $a: $(adb shell am start -W -n "$a" 2>&1 | tr -d '\r' | grep -E 'Status|Error|Warning' | head -3 | tr '\n' '|')"
+    sleep 6
+    br_capture "inv-act-$i"
+    br_dialogs "inv-act-$i-dialog"
+    echo "-- [$a] window: $(pr_focus)"
+    echo "-- [$a] text: $(br_text "inv-act-$i" | head -c 1200)"
+    echo "-- [$a] tappable: $(br_live "inv-act-$i")"
+  done
+
+  echo '----- the main screen, one button at a time: what each button does -----'
+  m=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -oE "$pkg/[A-Za-z0-9_.]*MainActivity" | head -1)
+  if [ -z "$m" ]; then
+    echo '-- no MainActivity in the package dump, so the per-button walk cannot run'
+  else
+    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+    sleep 1
+    adb shell am start -W -n "$m" >/dev/null 2>&1 || true
+    sleep 8
+    br_capture inv-main
+    br_dialogs inv-main-dialog
+    echo "-- the main screen text: $(br_text inv-main | head -c 1500)"
+    echo "-- the main screen buttons in order: $(br_live inv-main)"
+    n=0
+    for t in $(br_live inv-main | tr ';' '\n' | sed -n 's/.*@\([0-9]*\),\([0-9]*\).*/\1,\2/p' | head -12); do
+      n=$((n+1))
+      adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+      sleep 1
+      adb shell am start -W -n "$m" >/dev/null 2>&1 || true
+      sleep 6
+      br_capture "inv-tap$n-before"
+      lbl=$(br_live "inv-tap$n-before" | tr ';' '\n' | sed -n "${n}p")
+      echo "-- button $n is: $lbl"
+      case "$lbl" in *@*) br_tap_xy "$lbl" ;; esac
+      sleep 4
+      br_capture "inv-tap$n-after"
+      br_dialogs "inv-tap$n-after-dialog"
+      echo "-- after button $n the window is: $(pr_focus)"
+      echo "-- after button $n the screen says: $(br_text "inv-tap$n-after" | head -c 1000)"
+      echo "-- tappable after button $n: $(br_live "inv-tap$n-after")"
+    done
+  fi
+  echo "-- the app process at the end: $(adb shell pidof "$pkg" 2>/dev/null | tr -d '\r')"
+  echo "-- every fatal line this app logged: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 800)"
+  echo '-- VERDICT inventory: screens and buttons listed above, one screenshot per screen'
+  return 0
+}
+
 run_review() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} installed devsha pkg=app.vd.player m2
+  if grep -q '^inventory|' ci/review-manifest.txt 2>/dev/null; then
+    run_inventory
+    return $?
+  fi
   if grep -q '^tube|' ci/review-manifest.txt 2>/dev/null; then
     run_tube
     return $?
