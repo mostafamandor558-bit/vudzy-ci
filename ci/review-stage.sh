@@ -1577,14 +1577,15 @@ br_row_watch() { # $1 = url: start a download and watch the row closely, so live
   fi
   if [ -z "$m" ]; then echo "-- [row] FAIL: no start-download control, so this attempt measured nothing"; return 1; fi
   echo "-- [row] starting it: $m"
-  echo "-- [row] the emulator's own link, throttled so a 50MB transfer lasts long enough to watch: $(adb emu network speed hsdpa 2>&1 | tr -d '\r' | head -2)"
+  echo "-- [row] the emulator's own link, throttled so the transfer lasts long enough to watch: $(adb emu network speed hsdpa 2>&1 | tr -d '\r' | head -2) / status: $(adb emu network status 2>&1 | tr -d '\r' | head -3 | tr '\n' ' ')"
   br_tap_xy "$m"
   for d in 1 1 2 4 7 15 15; do
     sleep "$d"
     if ! br_alive; then echo "-- [row] +$d s: the device stopped answering adb"; break; fi
+    dump_fresh "row-$d-dump" >/dev/null 2>&1 || true
+    echo "-- [row] +$d s row (read before the screenshot, so the reading is as close to the tap as it can be): $(br_text "row-$d-dump" | head -c 550)"
     br_capture "row-$d"
     echo "-- [row] +$d s pid: $(timeout 20 adb shell pidof "$BR_PKG" 2>/dev/null | tr -d '\r')"
-    echo "-- [row] +$d s row: $(br_text "row-$d" | head -c 550)"
     sz=$(br_deep)
     echo "-- [row] +$d s files: ${sz:-<none>}"
     case "$sz" in *500000*) got=yes ;; esac
@@ -1697,7 +1698,7 @@ run_browser() {
   echo "-- a live logcat is running into $LOGLIVE for the whole download round"
 
   echo '----- the one attempt: a 50,000,000-byte HTTPS fixture, watched from the tap so the row is photographed while it moves and after it finishes -----'
-  br_row_watch "https://speed.cloudflare.com/__down?bytes=50000000" || ok=no
+  br_row_watch "https://ash-speed.hetzner.com/100MB.bin" || ok=no
 
   echo '----- the trace file the build writes into its own files/ -----'
   echo "-- as the app (run-as): $(timeout 25 adb shell run-as "$BR_PKG" cat files/dl-trace.txt 2>&1 | tr -d '\r' | tail -30 | tr '\n' '|' | head -c 2000)"
