@@ -1,1 +1,2 @@
-browser|local:xz:ci/vc46apk|c846b3edc84320fd079bc5c357277d88acdb4e54b6163b123f6a235b2365509e|76994455|46
+player|local:apk:ci/playerapk|219a6a7b7ae834788ff5cfa5d4f8b8fdc4cd872e73ff67240f00d346a4957e65|16135907|256
+fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
