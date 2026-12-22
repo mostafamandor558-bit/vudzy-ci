@@ -1,1 +1,1 @@
-tv|local:apk:ci/tv51apk|58ab64282d3841467a8cf6a266d7c4b4896f3fa6cd0d19d3bceb1b0ecab3037c|339794|51
+clicker|local:apk:ci/ck65relapk|2156bf67bec0c1b71cf2ffe2be1a8b072b96b97eb9dddbc0dd245a61d65ab58e|214087|65
