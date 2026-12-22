@@ -1,9 +1,9 @@
 name: arch-probe
 
 # Harness-only question: can this environment run an arm64-v8a Android app at all?
-# No app source, no secrets, no APK. It puts the SDK tools on PATH, reports the host CPU,
-# asks the SDK for arm64 images, creates an arm64 AVD, and lets the emulator itself answer
-# whether it can boot one here. Then it looks for any ARM translation layer.
+# No app source, no secrets, no APK. It installs the emulator and an arm64 image, creates the
+# AVD, finds where avdmanager actually wrote it, and lets the emulator itself say whether it
+# will boot an arm64 guest on this host. Then it looks for an ARM translation layer.
 
 on:
   workflow_dispatch:
@@ -21,51 +21,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Put the SDK tools on PATH
-        run: |
-          set -x
-          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/cmdline-tools/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          ls "$ANDROID_HOME/cmdline-tools" || true
-          which sdkmanager || true
-          which avdmanager || true
-          which adb || true
-
       - name: Host facts
         run: |
           echo "== uname =="; uname -m; uname -a
-          echo "== cpu =="; (lscpu | head -8) || true
-          echo "== adb devices (physical?) =="; adb devices -l || echo "adb not available"
-          echo "== emulator binary =="; ls -l "$ANDROID_HOME/emulator/emulator" 2>/dev/null || echo "emulator package not installed"
+          echo "== cpu =="; (lscpu | head -6) || true
+          echo "== adb devices (any physical device?) =="; "$ANDROID_HOME/platform-tools/adb" devices -l || true
 
-      - name: Install the emulator package and ask for arm64 images
+      - name: Install the emulator, platform tools and the arm64 image
         run: |
           set -x
-          yes 2>/dev/null | sdkmanager --install "emulator" "platform-tools" 2>&1 | tail -4 || echo "install of emulator failed"
-          echo "---- arm64 packages the SDK offers ----"
-          yes 2>/dev/null | sdkmanager --list 2>/dev/null | grep -i 'arm64' | head -12 || echo "none listed"
-          echo "---- x86_64 packages the SDK offers ----"
-          yes 2>/dev/null | sdkmanager --list 2>/dev/null | grep -i 'x86_64' | head -6 || echo "none listed"
+          yes 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "emulator" "platform-tools" "system-images;android-33;google_apis;arm64-v8a" 2>&1 | tail -3 || echo "install failed"
+          ls "$ANDROID_HOME/system-images/android-33/google_apis" || true
 
-      - name: Install an arm64 system image and create an AVD
+      - name: Create the arm64 AVD and find where it landed
         run: |
           set -x
-          yes 2>/dev/null | sdkmanager "system-images;android-33;google_apis;arm64-v8a" 2>&1 | tail -6 || echo "arm64 image install failed"
-          ls "$ANDROID_HOME/system-images/android-33/google_apis" 2>/dev/null || echo "no arm64 image on disk"
-          echo no | avdmanager create avd -n armprobe -k "system-images;android-33;google_apis;arm64-v8a" --force 2>&1 | tail -6 || echo "avd create failed"
-          avdmanager list avd 2>/dev/null | head -12 || true
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n armprobe -k "system-images;android-33;google_apis;arm64-v8a" --force 2>&1 | tail -4 || echo "avd create failed"
+          find "$HOME" -maxdepth 7 -name 'armprobe.ini' 2>/dev/null | head -3
+          find "$HOME" -maxdepth 7 -name '*.avd' 2>/dev/null | head -3
+          ini=$(find "$HOME" -maxdepth 7 -name 'armprobe.ini' 2>/dev/null | head -1)
+          echo "AVD_DIR=$(dirname "$ini")" >> "$GITHUB_ENV"
+          ANDROID_AVD_HOME=$(dirname "$ini") "$ANDROID_HOME/emulator/emulator" -list-avds 2>&1 | head -5 || true
 
-      - name: Let the emulator answer for itself
+      - name: Let the emulator itself answer
         run: |
           set -x
-          timeout 120 "$ANDROID_HOME/emulator/emulator" -avd armprobe -no-window -no-audio -no-boot-anim -gpu off -verbose 2>&1 | head -40 || true
-          echo "== that output is the emulator's own answer about arm64 on this host =="
+          export ANDROID_AVD_HOME="${AVD_DIR}"
+          echo "the AVD home is $ANDROID_AVD_HOME"
+          timeout 200 "$ANDROID_HOME/emulator/emulator" -avd armprobe -no-window -no-audio -no-boot-anim -gpu off -verbose 2>&1 | head -60 || true
+          echo "== that is the emulator's own answer about an arm64 guest on this host =="
 
       - name: Any ARM translation layer anywhere in the SDK
         run: |
-          echo '== files named like a translation layer =='
           find "$ANDROID_HOME" -maxdepth 7 \( -iname '*ndk_translation*' -o -iname '*houdini*' -o -iname 'libarm*' \) 2>/dev/null | head -10 || true
-          echo '== what is on disk under system-images =='
-          find "$ANDROID_HOME/system-images" -maxdepth 3 -type d 2>/dev/null | head -20 || true
