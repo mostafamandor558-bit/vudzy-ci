@@ -1,1 +1,1 @@
-boost|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/VudzyBoost-vc106-unsigned-2cf9b26a.apk|e4ef2502165f341fa695f111ca095e13755b4ddfd4fd0d1ce3290df4de1448dc|1697093|106
+boost|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/VudzyBoost-2.6.5-vc107-signed-6e388ff4.apk|a82080f321509b741aec1f8de4daa3edd0adccd0345da01356c562ee07bad33b|1735928|107
