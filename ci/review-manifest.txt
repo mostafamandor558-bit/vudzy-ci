@@ -1,1 +1,1 @@
-task|local:apk:ci/task26apk|958da9bfa7517aa34a893968c39caa58a2b2f7583455cb96641e5bab3fa084ca|129512|26
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc62/vudzy-tv-1.0.62-vc62-a3aac8f2.apk|b9962b1ae8ac23f35c9b24171d98693f64257822dfdb6f8347585293c679612c|368466|62
