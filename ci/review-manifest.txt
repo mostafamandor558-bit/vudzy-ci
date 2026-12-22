@@ -1,1 +1,1 @@
-clicker|local:apk:ci/ck65relapk|2156bf67bec0c1b71cf2ffe2be1a8b072b96b97eb9dddbc0dd245a61d65ab58e|214087|65
+clicker|local:apk:ci/ck66apk|fd2086d2c7d18db3abd46172b1f0c7f13f2879966e55cb4a6767f2145b6712e4|214087|66
