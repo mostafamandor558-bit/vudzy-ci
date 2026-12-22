@@ -1,1 +1,1 @@
-tv|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/tvc63.apk|c212e025f2c7f7dfc562d5c3e19c8a3b3739d1f170fb90fc840ec93cdb52c4f5|368466|63
+boost|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/VudzyBoost-vc105-unsigned-02d4be66.apk|5d0a194abc66b4524ea8f86a271d11fb485fde7a7835d4fc740c36b8a0cf1814|1696789|105
