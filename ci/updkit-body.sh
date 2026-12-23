@@ -126,11 +126,21 @@ run_ai_update() {
  if [ "$(stat -c %s "$apk")" != "$size" ] || [ "$(sha256sum "$apk" | cut -d' ' -f1)" != "$sha" ]; then
  echo '-- BUILD MISMATCH: the file is not the build the manifest names'; return 1
  fi
- if unzip -l "$apk" 2>/dev/null | grep -qE 'META-INF/.*\.(SF|RSA|DSA)'; then
+ sig=$(python3 - "$apk" <<'PYZ'
+import sys, zipfile
+try:
+ z = zipfile.ZipFile(sys.argv[1])
+ names = [n for n in z.namelist() if n.upper().startswith('META-INF/') and n.upper().endswith(('.SF', '.RSA', '.DSA', '.EC'))]
+ print(' '.join(names[:3]))
+except Exception as e:
+ print('ZIP ERROR %s' % e)
+PYZ
+)
+ echo "-- the signature entries inside the APK: [$sig]"
+ case "$sig" in
+ ''|'ZIP ERROR'*) echo '-- FAIL: the APK carries no signature; this round needs the app own key'; return 1 ;;
+ esac
  echo '-- the APK carries the app own signature; it is installed as delivered, not re-signed'
- else
- echo '-- FAIL: the APK is not signed; this round needs the app own key'; return 1
- fi
 
  echo '===== a clean device ====='
  echo "-- what is installed before the wipe: [$(adb shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')]"
