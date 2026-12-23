@@ -74,6 +74,19 @@ au_burst() { # $1 = label prefix, $2 = how many: shots as fast as the framebuffe
  done
 }
 
+au_shape() { # $1 = dev: slow the link without dropping the connection
+ local out
+ adb shell "tc qdisc del dev $1 root" >/dev/null 2>&1 || true
+ out=$(adb shell "tc qdisc add dev $1 root netem rate 256kbit delay 20ms limit 2000" 2>&1 | tr -d '\r' | tail -1)
+ if [ -n "$out" ]; then
+ echo "-- netem refused on $1: [$out]; trying tbf instead"
+ echo "-- tbf on $1: [$(adb shell "tc qdisc add dev $1 root tbf rate 256kbit burst 64kb latency 1000ms" 2>&1 | tr -d '\r' | tail -1)]"
+ else
+ echo "-- netem rate 256kbit on $1: [added]"
+ fi
+ echo "-- tc show on $1: [$(adb shell "tc -s qdisc show dev $1" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 220)]"
+}
+
 au_burst_fast() { # $1 = label prefix, $2 = how many: captured on the device, pulled, then printed
  local i n=$2 dir=${OUT:-/tmp/ci}
  adb shell "for i in \$(seq 0 $((n - 1))); do screencap -p /sdcard/$1-\$i.png; done" >/dev/null 2>&1 || true
@@ -133,17 +146,11 @@ run_ai_update() {
 
  echo '===== open it, allow the prompt, and press at once ====='
  adb root >/dev/null 2>&1 || true; sleep 3; adb wait-for-device >/dev/null 2>&1 || true
- echo "-- the route the emulator actually uses: [$(adb shell 'ip route' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
  echo "-- the links that are up: [$(adb shell 'ip -o link show up' 2>&1 | tr -d '\r' | sed -E 's/^[0-9]+: ([^:@]+).*/\1/' | tr '\n' ' ' | head -c 160)]"
- dev=$(adb shell 'ip route' 2>/dev/null | tr -d '\r' | grep -m1 '^default' | sed -E 's/.* dev ([^ ]+).*/\1/')
- [ -z "$dev" ] && dev=eth0
- echo "-- the interface carrying the default route: [$dev]"
- for d in "$dev" eth0 wlan0 radio0; do
- adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true
- echo "-- tc add on $d: [$(adb shell "tc qdisc add dev $d root tbf rate 40kbit burst 20kb latency 500ms" 2>&1 | tr -d '\r' | tail -1)]"
- done
- echo "-- tc show on $dev: [$(adb shell "tc -s qdisc show dev $dev" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 260)]"
- echo "-- tc show on eth0: [$(adb shell 'tc -s qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
+ echo "-- the routes the emulator holds: [$(adb shell 'ip route show table all' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 320)]"
+ echo "-- the rules: [$(adb shell 'ip rule' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
+ au_shape eth0
+ au_shape wlan0
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 10
  echo '-- answering the system prompt at its known position, with no dump in the way'
@@ -157,9 +164,10 @@ run_ai_update() {
  echo '-- pressing the update button at its known position on the sheet'
  adb shell rm -f /sdcard/dl-*.png >/dev/null 2>&1 || true
  adb shell input tap 540 1467 >/dev/null 2>&1 || true
- au_burst_fast dl 30
- for d in "$dev" eth0 wlan0 radio0; do adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true; done
- echo "-- tc remove: [$(adb shell "tc qdisc show dev $dev" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
+ au_burst_fast dl 40
+ for d in eth0 wlan0; do adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true; done
+ echo "-- tc remove on eth0: [$(adb shell 'tc qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
+ echo "-- tc remove on wlan0: [$(adb shell 'tc qdisc show dev wlan0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
  echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
  sleep 5
  tvc afterdl
