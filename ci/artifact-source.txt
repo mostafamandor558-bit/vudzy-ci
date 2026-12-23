@@ -1,0 +1,11 @@
+# Where the emulator run picks up the test build. Scripts and this file are all that live in git.
+#
+# The build itself is a GitHub Actions artifact in this repository's Actions storage, uploaded by
+# the publisher. It is never committed, never in a release, and not reachable without a token.
+# ci/fetch-artifacts.sh downloads it into `out` and the manifest names it as local:<out>/<file>.
+#
+# Change `name` when the publisher names the artifact differently, and nothing else needs to move.
+repo=mostafamandor558-bit/vudzy-ci
+name=test-build
+match=*.apk
+out=/tmp/ci/artifacts
