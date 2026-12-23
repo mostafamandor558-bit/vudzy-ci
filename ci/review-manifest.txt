@@ -1,2 +1,2 @@
-# TV vc79 - eight named screens plus home-after-open, body v107 with the XML in the log
-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc79/vudzy-tv-1.0.79-vc79.apk|947bcc6152cb44650814bf0d857e7fcb0596b76b1b534b8692160f3a6185ffb9|388803|79
+# TV vc82 review test build (release tag tv-test-vc82, pre-release; the app manifest stays on vc79)
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-test-vc82/vudzy-tv-1.0.82-vc82-d0bc0fb3.apk|006bc79f7349324ecce6ab623da393b21cd4a2783b14517e8bfcd1304471ed54|421571|82
