@@ -1,2 +1,2 @@
-# Vudzy AI vc32 (real-key photo copy): the byte counter mid-transfer on a slowed network
-aiupd|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-photo-vc32c/vudzy-ai-photo-vc32-updkit-b-edd5bae6.apk|94d9ddc4060bdda7e9e255718bffff6444972f81df0df5f6f323e9b8141be432|433082|32
+# Vudzy AI vc32 (real-key copy c): the counter mid-transfer and the background-updates line
+aiupd|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-photo-vc32d/vudzy-ai-photo-vc32-updkit-c-b4d69663.apk|454c9039d8468b99681754a910011557430fa4724dac32ed22821dfa7094134e|433082|32

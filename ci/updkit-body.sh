@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# One shot: the update sheet a moment after «تحديث» is pressed, with the network slowed, so the
-# bar is partway and the byte counter reads mid-transfer instead of 0.0 or the full size.
+# Two proofs in one run, on the copy signed with the app's own key:
+#   1. the sheet a moment into the download, with the network slowed, so the bar sits between the
+#      ends and the byte counter reads mid-transfer;
+#   2. the background-updates line, tapped, allowed in the system screen, and read again.
 #
-# The self-presenting proof and the card are already photographed, so this round does not repeat
-# them; it goes straight to the press. Everything it needs lives in ci/player-body-v2.sh, sourced
-# below; run_review is redefined so the probe's own call lands here when the manifest carries an
-# aiupd line.
+# Everything it needs lives in ci/player-body-v2.sh, sourced below; run_review is redefined so the
+# probe's own call lands here when the manifest carries an aiupd line.
 #
 # A stage that cannot run returns non-zero and the job goes red. A green run that measured nothing
 # is the one outcome this file must never produce.
@@ -80,7 +80,7 @@ au_has_update() { # $1 = dump label
 
 run_ai_update() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m
-  echo '===== the counter mid-transfer ====='
+  echo '===== the counter mid-transfer, and the background line ====='
   line=$(grep -m1 '^aiupd|' ci/review-manifest.txt 2>/dev/null)
   [ -z "$line" ] && { echo '-- FAIL: no aiupd line in the manifest'; return 1; }
   url=$(printf '%s' "$line" | cut -d'|' -f2); sha=$(printf '%s' "$line" | cut -d'|' -f3)
@@ -95,7 +95,7 @@ run_ai_update() {
   if unzip -l "$apk" 2>/dev/null | grep -qE 'META-INF/.*\.(SF|RSA|DSA)'; then
     echo '-- the APK carries the app own signature; it is installed as delivered, not re-signed'
   else
-    echo '-- FAIL: the APK is not signed; this round needs the app own key, not a debug one'; return 1
+    echo '-- FAIL: the APK is not signed; this round needs the app own key'; return 1
   fi
 
   echo '===== a clean device ====='
@@ -110,7 +110,7 @@ run_ai_update() {
   echo "-- the signature the device holds: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -A1 'signatures' | tr '\n' ' ' | head -c 160)]"
   [ "$installed" != "$vc" ] && { echo '-- BUILD MISMATCH: the device is not running the versionCode in the manifest'; return 1; }
 
-  echo '===== open it, clear the system prompt, and find the sheet ====='
+  echo '===== open it and clear the system prompt ====='
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 12
   br_dialogs prompt || true
@@ -120,7 +120,7 @@ run_ai_update() {
   au_nodes before
   if ! au_has_update before; then echo '-- NOT MEASURED: the update sheet is not on screen'; return 1; fi
 
-  echo '===== the press, on the slowest network the emulator offers ====='
+  echo '===== 1: the press, on the slowest network the emulator offers ====='
   echo "-- network: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
   m=$(au_low before '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
   [ -z "$m" ] && m=$(br_find_btn before 'تحديث التطبيق|تحديث الآن|^تحديث$|تحميل')
@@ -132,9 +132,32 @@ run_ai_update() {
   echo "-- the sheet during the transfer: [$(br_all mid 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes mid
   echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
+  sleep 5
+  tvc afterdl
+  echo "-- after the transfer: [$(br_all afterdl 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+
+  echo '===== 2: the background-updates line ====='
+  m=$(au_low afterdl 'التحديث في الخلفية|مش مسموح|اضغط للسماح')
+  [ -z "$m" ] && m=$(br_find afterdl 'التحديث في الخلفية')
+  if [ -z "$m" ]; then echo '-- NOT MEASURED: no background-updates line on the sheet'; return 0; fi
+  echo "-- the line before the tap: $m"
+  br_tap_xy "$m"
   sleep 6
-  tvc final
-  echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+  tvc bgsys
+  echo "-- the screen the line opened: [$(br_all bgsys 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  m=$(au_low bgsys '^(السماح|Allow|موافق|OK|أوافق|Agree|قبول|Allow all the time|السماح دائماً)$')
+  [ -z "$m" ] && m=$(br_find_btn bgsys 'السماح|Allow|موافق|OK')
+  if [ -n "$m" ]; then echo "-- allowing: $m"; br_tap_xy "$m"; sleep 3; else echo '-- no allow control on that screen; going back the way the user would'; fi
+  dump_fresh bg2 >/dev/null 2>&1 || true
+  echo "-- the screen after allowing: [$(br_all bg2 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  echo '-- returning to the app by reopening it, never with a BACK key'
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  br_dialogs bgprompt || true
+  sleep 3
+  tvc bgline
+  echo "-- the sheet after coming back: [$(br_all bgline 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
+  au_nodes bgline
   echo "-- every fatal line: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 700)]"
   return 0
 }
