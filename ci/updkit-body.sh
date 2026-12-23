@@ -159,31 +159,42 @@ run_ai_update() {
     echo '-- the first screen carries no update surface; going to Settings and then About'
   fi
 
-  echo '===== 2: Settings, then About, where the update card lives ====='
+  echo '===== 2: the tools list, where the update screen should be ====='
   au_clear prehome
   capture home1
   echo "-- home: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 900)]"
-  m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
-  [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
-  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no Settings control on home'; fi
-  au_clear setpre
-  capture set1
-  echo "-- settings: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  m=$(au_low home1 '^كل الأدوات$|^كل الادوات$')
+  [ -z "$m" ] && m=$(br_find home1 '^كل الأدوات$')
+  if [ -n "$m" ]; then echo "-- opening the tools list: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no tools control on home'; fi
+  capture tools1
+  au_shot_here tools1
 
-  echo '===== 3: the About screen ====='
-  m=$(au_low set1 'عن التطبيق|حول التطبيق|About')
-  [ -z "$m" ] && m=$(br_find set1 '^عن التطبيق$|^About$')
-  if [ -n "$m" ]; then echo "-- opening About: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no About row on Settings'; fi
-  capture about1
-  au_shot_here about1
-  if au_has_update about1; then
-    echo '-- the update design is on the About screen'
-    au_press_update about1 dlabout
+  echo '===== 3: the update screen ====='
+  m=$(au_low tools1 'تحديثات التطبيق|^التحديثات$|تحديث التطبيق')
+  [ -z "$m" ] && m=$(br_find tools1 'تحديثات التطبيق|^التحديثات$')
+  if [ -n "$m" ]; then
+    echo "-- opening the update screen: $m"
+    br_tap_xy "$m"
+    au_burst updsheet 3
+    sleep 3
   else
-    echo '-- no update design on About either'
+    echo '-- NOT MEASURED: no update row in the tools list'
+  fi
+  capture upd1
+  au_shot_here upd1
+  if au_has_update upd1; then
+    echo '-- the update design is on this screen'
+    au_press_update upd1 dl
+  else
+    echo '-- no update design on the update screen either'
   fi
 
-  echo '===== 4: a second look at the update surface for the row under the card ====='
+  echo '===== 4: Settings as a fallback, and the last screen ====='
+  m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
+  [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
+  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; fi
+  capture set1
+  echo "-- settings: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
   dump_fresh final >/dev/null 2>&1 || true
   echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes final
