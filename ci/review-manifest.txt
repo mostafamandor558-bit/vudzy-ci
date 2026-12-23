@@ -1,2 +1,2 @@
-# TV vc77 - the eight named screens plus home-after-open, body v106
-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc77/vudzy-tv-1.0.77-vc77.apk|32fd008956939a2e386458bc401d32799429f09b6bd6995479da460cd7082c49|388803|77
+# TV vc79 - eight named screens plus home-after-open, body v107 with the XML in the log
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc79/vudzy-tv-1.0.79-vc79.apk|947bcc6152cb44650814bf0d857e7fcb0596b76b1b534b8692160f3a6185ffb9|388803|79
