@@ -1,1 +1,1 @@
-scores|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/scores-vc79/VudzyScores-1.7.55-vc79-signed.apk|86a973c06b01671cc5607522a4372511cc39de2b0c146c7a2b6f5752ec815895|1732149|79
+scores|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/scores-vc78/VudzyScores-1.7.54-vc78-signed-latest.apk|556e7df71736f4c19413f9d2c7275e89d1cf97e3ba915b81f7a0a4b9ae30477c|1728053|78
