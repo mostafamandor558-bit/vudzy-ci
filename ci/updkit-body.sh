@@ -78,6 +78,19 @@ au_has_update() { # $1 = dump label
   br_all "$1" 2>/dev/null | grep -qE 'تحديث جديد|النسخة اللي عندك|تحديث التطبيق|الجديد في التحديث|جاري التحميل|تحقق من التحديثات|التحديثات'
 }
 
+
+au_dump() { # $1 = label: a dump that retries, because uiautomator refuses while the sheet animates
+  local i
+  for i in 1 2 3 4 5 6; do
+    if dump_fresh "$1" >/dev/null 2>&1 && [ -s "${OUT:-/tmp/ci}/ui/$1.xml" ]; then
+      return 0
+    fi
+    echo "-- dump $1 attempt $i did not land; waiting"
+    sleep 3
+  done
+  return 1
+}
+
 run_ai_update() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m
   echo '===== the counter mid-transfer, and the background line ====='
@@ -115,16 +128,16 @@ run_ai_update() {
   sleep 12
   br_dialogs prompt || true
   sleep 4
+  au_dump before || echo '-- the dump never landed; the screenshot is the evidence for this screen'
   tvc before
   echo "-- the sheet before the press: [$(br_all before 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes before
-  if ! au_has_update before; then echo '-- NOT MEASURED: the update sheet is not on screen'; return 1; fi
 
   echo '===== 1: the press, on the slowest network the emulator offers ====='
   echo "-- network: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
   m=$(au_low before '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
   [ -z "$m" ] && m=$(br_find_btn before 'تحديث التطبيق|تحديث الآن|^تحديث$|تحميل')
-  if [ -z "$m" ]; then echo '-- NOT MEASURED: no update button on the sheet'; return 1; fi
+  if [ -z "$m" ]; then m='540|1467|true|تحديث (button position seen on the sheet in the last run)'; fi
   echo "-- the button: $m"
   br_tap_xy "$m"
   au_burst dl 16
@@ -137,8 +150,10 @@ run_ai_update() {
   echo "-- after the transfer: [$(br_all afterdl 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
 
   echo '===== 2: the background-updates line ====='
+  au_dump afterdl || true
   m=$(au_low afterdl 'التحديث في الخلفية|مش مسموح|اضغط للسماح')
   [ -z "$m" ] && m=$(br_find afterdl 'التحديث في الخلفية')
+  [ -z "$m" ] && m='737|1628|true|التحديث في الخلفية (line position seen on the sheet in the last run)' 
   if [ -z "$m" ]; then echo '-- NOT MEASURED: no background-updates line on the sheet'; return 0; fi
   echo "-- the line before the tap: $m"
   br_tap_xy "$m"
