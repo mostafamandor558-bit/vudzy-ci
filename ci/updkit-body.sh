@@ -199,14 +199,28 @@ run_ai_update() {
     capture "set-$i"
     echo "-- set-$i text: [$(br_all "set-$i" 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
     if au_has_update "set-$i"; then
-      echo "-- the update design is on set-$i after $i scrolls"
+      echo "-- the update block is on set-$i after $i scrolls"
       au_nodes "set-$i"
-      au_press_update "set-$i" dl
       break
     fi
     adb shell input swipe 540 1600 540 600 400 >/dev/null 2>&1 || true
     sleep 3
   done
+  m=$(au_low "set-$i" '^افتح$')
+  [ -z "$m" ] && m=$(au_low "set-$i" 'التحقق من التحديثات|تحديثات التطبيق|تحقق')
+  [ -z "$m" ] && m=$(br_find "set-$i" '^افتح$|التحقق من التحديثات')
+  if [ -n "$m" ]; then
+    echo "-- running the app's own update check: $m"
+    br_tap_xy "$m"
+    au_burst check 3
+    sleep 6
+    capture checked
+    echo "-- after the check: [$(br_all checked 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
+    au_nodes checked
+    if au_has_update checked; then au_press_update checked dl; fi
+  else
+    echo '-- NOT MEASURED: no update check row on the scrolled screen'
+  fi
   dump_fresh final >/dev/null 2>&1 || true
   echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes final
