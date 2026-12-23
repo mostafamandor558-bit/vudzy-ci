@@ -1,2 +1,4 @@
-boost|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/boost-vc109.apk|09e70557fa2194b25ba8a187757243b8edf9b77ed29f549be0d586bdbf336ede|1735928|109
-fixture|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/fixture.mp4|bdb9d3e8ef271e12c214415a53317a1793345102b94df63f71f6d9b2a66acb18|77062
+# No build is fetched from git. A build arrives as the publisher's temporary link, named here as
+#   <prefix>|<url>|<sha256>|<bytes>|<versionCode>
+# and the harness refuses to install it if the sha256 or the size does not match. Nothing to run
+# until those links land.
