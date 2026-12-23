@@ -31,8 +31,9 @@ for n in root.iter('node'):
     dsc = (a.get('content-desc') or '').strip()
     if not (txt or dsc):
         continue
-    rows.append((t, l, "%s%s [%d,%d][%d,%d] %dx%dpx %.1fdp" % (
-        txt[:48], ('/' + dsc[:24]) if dsc and dsc != txt else '', l, t, r, b, r - l, b - t, (b - t) / D)))
+    rows.append((t, l, "%s%s [%d,%d][%d,%d] %dx%dpx %.1fdp %s" % (
+        txt[:56], ('/' + dsc[:24]) if dsc and dsc != txt else '', l, t, r, b, r - l, b - t, (b - t) / D,
+        'C' if a.get('clickable') == 'true' else '-')))
 for _, _, line in sorted(rows):
     print(line)
 PYA
@@ -73,22 +74,46 @@ au_burst() { # $1 = label prefix, $2 = how many: shots as fast as the framebuffe
   done
 }
 
-au_sheet_up() { # $1 = dump label: does the sheet (or its card) say an update is there
-  br_all "$1" 2>/dev/null | grep -qE 'تحديث جديد|جديد|النسخة اللي عندك|تحديث التطبيق|الجديد في التحديث|عندك آخر نسخة'
+au_has_update() { # $1 = dump label: does this screen carry the update design at all
+  br_all "$1" 2>/dev/null | grep -qE 'تحديث جديد|النسخة اللي عندك|تحديث التطبيق|الجديد في التحديث|جاري التحميل|تحقق من التحديثات|التحديثات'
 }
 
-au_clear() { # $1 = dump label prefix: answer first-run and permission dialogs, but never touch a screen that already carries the update design
+au_clear() { # $1 = dump label prefix: answer first-run and permission dialogs, never a screen that already carries the update design
   local l="$1-0"
   dump_fresh "$l" >/dev/null 2>&1 || true
-  if au_sheet_up "$l"; then
+  if au_has_update "$l"; then
     echo '-- the update surface is already on screen; leaving every dialog alone'
     return 0
   fi
   br_dialogs "$1" || true
 }
 
+au_shot_here() { # $1 = label: capture, then print the screen text and every labelled node with bounds
+  capture "$1"
+  echo "-- $1 text: [$(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
+  echo "-- $1 nodes:"
+  au_nodes "$1"
+}
+
+au_press_update() { # $1 = dump label, $2 = label prefix for the burst: press the button that opens the sheet, with the network slowed so the bar is catchable
+  local m
+  m=$(au_low "$1" '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل|نزّل|تثبيت|اعرض التحديث)$')
+  [ -z "$m" ] && m=$(br_find_btn "$1" 'تحديث التطبيق|تحديث الآن|تحميل|تنزيل')
+  if [ -z "$m" ]; then
+    echo "-- NOT MEASURED: no update button on $1"
+    return 0
+  fi
+  echo "-- the throttle before the press: [$(adb emu network speed edge 2>&1 | tr -d '\r' | tail -1)]"
+  echo "-- pressing: $m"
+  br_tap_xy "$m"
+  au_burst "$2" 6
+  echo "-- the throttle back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)]"
+  dump_fresh "$2-after" >/dev/null 2>&1 || true
+  echo "-- after the press: [$(br_all "$2-after" 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+}
+
 run_ai_update() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m t
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m
   echo '===== the shared update design: card, row, sheet ====='
   line=$(grep -m1 '^aiupd|' ci/review-manifest.txt 2>/dev/null)
   [ -z "$line" ] && { echo '-- FAIL: no aiupd line in the manifest'; return 1; }
@@ -118,67 +143,50 @@ run_ai_update() {
   echo "-- the versionName the package reports: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')]"
   [ "$installed" != "$vc" ] && { echo '-- BUILD MISMATCH: the device is not running the versionCode in the manifest'; return 1; }
 
-  echo '===== 1: open it once and let its own update check run ====='
+  echo '===== 1: open it once, answer what it asks, and let its own update check run ====='
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 18
-  echo '-- answering whatever the first launch asks before anything is captured'
   au_clear pre
-  sleep 12
+  sleep 15
   au_clear pre2
   capture up1
-  echo "-- the first screen: [$(br_all up1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-  echo "-- every clickable node on it: [$(br_all up1 2>/dev/null | tr '\n' '/')]"
-  if au_sheet_up up1; then
-    echo '-- the sheet or the card is on screen at first open'
+  echo "-- the first screen: [$(br_all up1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  if au_has_update up1; then
+    echo '-- the update surface is on the first screen by itself'
     pr_b64_xml up1 || true
+    au_press_update up1 dl
   else
-    echo '-- NOT MEASURED: nothing about an update is on the first screen'
+    echo '-- the first screen carries no update surface; going to Settings and then About'
   fi
 
-  echo '===== 2: the sheet, then the same sheet a few seconds into the download ====='
-  echo "-- the throttle before the download: [$(adb emu network speed edge 2>&1 | tr -d '\r' | tail -2)]"
-  m=$(au_low up1 '^(تحديث|تحديث التطبيق|تحميل|تنزيل|نزّل|نزله|تثبيت|ابدأ التحديث|اضغط)')
-  [ -z "$m" ] && m=$(br_find_btn up1 'تحديث التطبيق|تحميل|تنزيل|تحديث')
-  if [ -n "$m" ]; then
-    echo "-- the button that starts the download: $m"
-    br_tap_xy "$m"
-    au_burst dl 6
-    echo "-- the screen after the burst: [$(br_all dl-5 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
-  else
-    echo '-- NOT MEASURED: no download button on the first screen'
-  fi
-  echo "-- the throttle back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -2)]"
-
-  echo '===== 3: the card in the update area, and the row under it ====='
-  au_clear postdl
-  capture after-dl
-  echo "-- the screen after the download: [$(br_all after-dl 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
-  m=$(au_low after-dl '^(إغلاق|لاحق|لاحقاً|لاحقًا|تم|إلغاء|متابعة|×|X|Close|Later)$')
-  if [ -n "$m" ]; then echo "-- closing the sheet: $m"; br_tap_xy "$m"; sleep 3; else echo '-- the sheet has no close control; relaunching instead of a BACK key'; fi
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 12
+  echo '===== 2: Settings, then About, where the update card lives ====='
   au_clear prehome
-  capture home1  echo "-- the screen after closing: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  capture home1
+  echo "-- home: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 900)]"
   m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
   [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
-  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 8; else echo '-- no Settings control found on this screen'; fi
+  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no Settings control on home'; fi
+  au_clear setpre
   capture set1
-  echo "-- the settings screen: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
-  echo "-- the update rows on settings: [$(br_all set1 2>/dev/null | grep -E 'تحديث|الإصدار|نسخة|جديد' | tr '\n' '/')]"
-  m=$(au_low set1 'تحديثات التطبيق|^التحديثات$|تحديث التطبيق')
-  [ -z "$m" ] && m=$(br_find set1 'تحديثات التطبيق|^التحديثات$')
-  if [ -n "$m" ]; then
-    echo "-- opening the update area: $m"; br_tap_xy "$m"; sleep 8
-    capture upd1
-    echo "-- the update area: [$(br_all upd1 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
-    echo '-- the update area, every labelled node with its bounds (for the crop):'
-    au_nodes upd1
-    echo "-- the card text: [$(br_all upd1 2>/dev/null | grep -E 'تحديث جديد|جديد|النسخة اللي عندك|الجديد|ميجا|الإصدار' | tr '\n' '/')]"
+  echo "-- settings: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+
+  echo '===== 3: the About screen ====='
+  m=$(au_low set1 'عن التطبيق|حول التطبيق|About')
+  [ -z "$m" ] && m=$(br_find set1 '^عن التطبيق$|^About$')
+  if [ -n "$m" ]; then echo "-- opening About: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no About row on Settings'; fi
+  capture about1
+  au_shot_here about1
+  if au_has_update about1; then
+    echo '-- the update design is on the About screen'
+    au_press_update about1 dlabout
   else
-    echo '-- no separate update area on settings; the card is on the settings screen itself'
-    echo '-- the settings screen, every labelled node with its bounds (for the crop):'
-    au_nodes set1
+    echo '-- no update design on About either'
   fi
+
+  echo '===== 4: a second look at the update surface for the row under the card ====='
+  dump_fresh final >/dev/null 2>&1 || true
+  echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+  au_nodes final
   echo "-- every fatal line: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 700)]"
   return 0
 }
