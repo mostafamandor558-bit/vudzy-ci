@@ -1,2 +1,2 @@
-# TV vc85 under the live manifest at vc86: the notice end to end, then hero, gutter and settings
-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc85/VudzyTV-1.0.85-vc85.apk|18244ea46e3bc63b30fcdf0fc82f059247b2da9364617334fdc73c3b6e733400|421571|85
+# TV vc86: what it schedules while closed, the title screen, the hero and the settings
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc86/VudzyTV-1.0.86-vc86.apk|335aca516408d2632440d7bef8050e45fb3f476e7aca495981ee5b4ce639881d|425667|86
