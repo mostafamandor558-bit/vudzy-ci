@@ -1,1 +1,1 @@
-boost|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/VudzyBoost-2.6.6-vc108-signed-71cef6d0.apk|537e56d8d65f4801f4fe55376d20acb49e683de92a4c082d7e603275bca2afe6|1735928|108
+player|https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-ci/main/ci/Player-1.26.98-vc259-signed-541fcc56.apk|a5d194ecd623eb89151bbbab9eade79e907c938c5b40690666ec610f7c9931a0|16135907|259
