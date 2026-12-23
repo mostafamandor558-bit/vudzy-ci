@@ -74,17 +74,13 @@ au_burst() { # $1 = label prefix, $2 = how many: shots as fast as the framebuffe
  done
 }
 
-au_shape() { # $1 = dev: slow the link without dropping the connection
- local out
+au_shape() { # $1 = dev: slow what comes IN, because a download arrives, it does not leave
+ adb shell "tc qdisc del dev $1 ingress" >/dev/null 2>&1 || true
  adb shell "tc qdisc del dev $1 root" >/dev/null 2>&1 || true
- out=$(adb shell "tc qdisc add dev $1 root netem rate 256kbit delay 20ms limit 2000" 2>&1 | tr -d '\r' | tail -1)
- if [ -n "$out" ]; then
- echo "-- netem refused on $1: [$out]; trying tbf instead"
- echo "-- tbf on $1: [$(adb shell "tc qdisc add dev $1 root tbf rate 256kbit burst 64kb latency 1000ms" 2>&1 | tr -d '\r' | tail -1)]"
- else
- echo "-- netem rate 256kbit on $1: [added]"
- fi
- echo "-- tc show on $1: [$(adb shell "tc -s qdisc show dev $1" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 220)]"
+ echo "-- ingress qdisc on $1: [$(adb shell "tc qdisc add dev $1 handle ffff: ingress" 2>&1 | tr -d '\r' | tail -1)]"
+ echo "-- police on $1: [$(adb shell "tc filter add dev $1 parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate 512kbit burst 32k drop flowid :1" 2>&1 | tr -d '\r' | tail -1)]"
+ echo "-- tc show on $1: [$(adb shell "tc -s qdisc show dev $1" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
+ echo "-- tc filter on $1: [$(adb shell "tc -s filter show dev $1 parent ffff:" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
 }
 
 au_burst_fast() { # $1 = label prefix, $2 = how many: captured on the device, pulled, then printed
@@ -175,7 +171,7 @@ PYZ
  adb shell rm -f /sdcard/dl-*.png >/dev/null 2>&1 || true
  adb shell input tap 540 1467 >/dev/null 2>&1 || true
  au_burst_fast dl 40
- for d in eth0 wlan0; do adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true; done
+ for d in eth0 wlan0; do adb shell "tc qdisc del dev $d ingress" >/dev/null 2>&1 || true; adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true; done
  echo "-- tc remove on eth0: [$(adb shell 'tc qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
  echo "-- tc remove on wlan0: [$(adb shell 'tc qdisc show dev wlan0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
  echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
