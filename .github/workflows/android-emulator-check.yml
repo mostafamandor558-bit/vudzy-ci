@@ -51,6 +51,10 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           MODE_INPUT: ${{ inputs.mode }}
+          # A test build is never a file in git and never a public link. The manifest names the
+          # release asset; the token that reads it lives only in this encrypted secret, and GitHub
+          # masks its value in every log line.
+          GH_ASSET_TOKEN: ${{ secrets.GH_ASSET_TOKEN }}
         with:
           api-level: 33
           target: google_apis
