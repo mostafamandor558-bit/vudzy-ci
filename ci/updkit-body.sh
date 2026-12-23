@@ -77,6 +77,16 @@ au_sheet_up() { # $1 = dump label: does the sheet (or its card) say an update is
   br_all "$1" 2>/dev/null | grep -qE 'تحديث جديد|جديد|النسخة اللي عندك|تحديث التطبيق|الجديد في التحديث|عندك آخر نسخة'
 }
 
+au_clear() { # $1 = dump label prefix: answer first-run and permission dialogs, but never touch a screen that already carries the update design
+  local l="$1-0"
+  dump_fresh "$l" >/dev/null 2>&1 || true
+  if au_sheet_up "$l"; then
+    echo '-- the update surface is already on screen; leaving every dialog alone'
+    return 0
+  fi
+  br_dialogs "$1" || true
+}
+
 run_ai_update() {
   local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m t
   echo '===== the shared update design: card, row, sheet ====='
@@ -110,7 +120,11 @@ run_ai_update() {
 
   echo '===== 1: open it once and let its own update check run ====='
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 28
+  sleep 18
+  echo '-- answering whatever the first launch asks before anything is captured'
+  au_clear pre
+  sleep 12
+  au_clear pre2
   capture up1
   echo "-- the first screen: [$(br_all up1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   echo "-- every clickable node on it: [$(br_all up1 2>/dev/null | tr '\n' '/')]"
@@ -136,20 +150,23 @@ run_ai_update() {
   echo "-- the throttle back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -2)]"
 
   echo '===== 3: the card in the update area, and the row under it ====='
+  au_clear postdl
   capture after-dl
   echo "-- the screen after the download: [$(br_all after-dl 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
   m=$(au_low after-dl '^(إغلاق|لاحق|لاحقاً|لاحقًا|تم|إلغاء|متابعة|×|X|Close|Later)$')
   if [ -n "$m" ]; then echo "-- closing the sheet: $m"; br_tap_xy "$m"; sleep 3; else echo '-- the sheet has no close control; relaunching instead of a BACK key'; fi
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
   sleep 12
-  capture home1
-  echo "-- the screen after closing: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  au_clear prehome
+  capture home1  echo "-- the screen after closing: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
   m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
+  [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
   if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 8; else echo '-- no Settings control found on this screen'; fi
   capture set1
   echo "-- the settings screen: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
   echo "-- the update rows on settings: [$(br_all set1 2>/dev/null | grep -E 'تحديث|الإصدار|نسخة|جديد' | tr '\n' '/')]"
   m=$(au_low set1 'تحديثات التطبيق|^التحديثات$|تحديث التطبيق')
+  [ -z "$m" ] && m=$(br_find set1 'تحديثات التطبيق|^التحديثات$')
   if [ -n "$m" ]; then
     echo "-- opening the update area: $m"; br_tap_xy "$m"; sleep 8
     capture upd1
