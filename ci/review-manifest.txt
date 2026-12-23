@@ -1,3 +1,2 @@
-# Player vc269: the Me screen's Background updates row and the playback bar with the skip cue
-playerbar|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-test-vc269/Player-1.27.8-vc269-unsigned-153e8546.apk|36c6b4d0c96aecd040b2a7586b8e911c73f83dabba4e92f139caf8973ceb17b7|20041286|269
-fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
+# TV vc87: the Settings diagnostic lines, three dumpsys reads, a reboot, then a poster title
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-test-vc87/vudzy-tv-1.0.87-vc87-63c73ca5.apk|c831a8047fa1933ac945f5a1f1b46a16d1b012da29a35871bdec285eec7d6ce5|425667|87
