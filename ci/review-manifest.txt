@@ -1,4 +1,1 @@
-# No build is fetched from git. A build arrives as the publisher's temporary link, named here as
-#   <prefix>|<url>|<sha256>|<bytes>|<versionCode>
-# and the harness refuses to install it if the sha256 or the size does not match. Nothing to run
-# until those links land.
+player|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-vc262/Player-1.27.1-vc262-signed.apk|20fc9707bf24cb68348df27fe41419f7eaee71215c8bc2444531f37ad8480106|16243186|262
