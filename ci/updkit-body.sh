@@ -123,38 +123,30 @@ run_ai_update() {
   echo "-- the signature the device holds: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -A1 'signatures' | tr '\n' ' ' | head -c 160)]"
   [ "$installed" != "$vc" ] && { echo '-- BUILD MISMATCH: the device is not running the versionCode in the manifest'; return 1; }
 
-  echo '===== open it and clear the system prompt ====='
-  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 12
-  br_dialogs prompt || true
-  sleep 4
-  au_dump before || echo '-- the dump never landed; the screenshot is the evidence for this screen'
-  tvc before
-  echo "-- the sheet before the press: [$(br_all before 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-  au_nodes before
-
-  echo '===== 1: the press, on the slowest network the emulator offers ====='
-  echo "-- network: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
-  echo '-- the console speed setting did not slow the last run, so the interface itself is shaped now'
+  echo '===== open it, allow the prompt, and press at once ====='
   adb root >/dev/null 2>&1 || true; sleep 3; adb wait-for-device >/dev/null 2>&1 || true
   adb shell 'tc qdisc del dev eth0 root' >/dev/null 2>&1 || true
-  echo "-- tc add: [$(adb shell 'tc qdisc add dev eth0 root tbf rate 40kbit burst 20kb latency 500ms' 2>&1 | tr -d '\r' | tail -2)]"
-  echo "-- tc show: [$(adb shell 'tc -s qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 300)]"
-  m=$(au_low before '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
-  [ -z "$m" ] && m=$(br_find_btn before 'تحديث التطبيق|تحديث الآن|^تحديث$|تحميل')
-  if [ -z "$m" ]; then m='540|1467|true|تحديث (button position seen on the sheet in the last run)'; fi
-  echo "-- the button: $m"
-  br_tap_xy "$m"
+  echo "-- tc add before the app opens: [$(adb shell 'tc qdisc add dev eth0 root tbf rate 40kbit burst 20kb latency 500ms' 2>&1 | tr -d '\r' | tail -2)]"
+  echo "-- tc show: [$(adb shell 'tc -s qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 260)]"
+  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  echo '-- answering the system prompt at its known position, with no dump in the way'
+  adb shell input tap 894 1152 >/dev/null 2>&1 || true
+  sleep 3
+  shot chk-0 || true
+  pr_b64 chk-0 || true
+  sleep 3
+  shot chk-1 || true
+  pr_b64 chk-1 || true
+  echo '-- pressing the update button at its known position on the sheet'
+  adb shell input tap 540 1467 >/dev/null 2>&1 || true
   au_burst dl 24
-  dump_fresh mid >/dev/null 2>&1 || true
-  echo "-- the sheet during the transfer: [$(br_all mid 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-  au_nodes mid
   echo "-- tc remove: [$(adb shell 'tc qdisc del dev eth0 root' 2>&1 | tr -d '\r' | tail -1)]"
   echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
   sleep 5
   tvc afterdl
   echo "-- after the transfer: [$(br_all afterdl 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-
+  au_nodes afterdl
   echo '===== 2: the background-updates line ====='
   au_dump afterdl || true
   m=$(au_low afterdl 'التحديث في الخلفية|مش مسموح|اضغط للسماح')
