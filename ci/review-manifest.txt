@@ -1,2 +1,3 @@
-# TV vc86: what it schedules while closed, the title screen, the hero and the settings
-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc86/VudzyTV-1.0.86-vc86.apk|335aca516408d2632440d7bef8050e45fb3f476e7aca495981ee5b4ce639881d|425667|86
+# Player vc269: the Me screen's Background updates row and the playback bar with the skip cue
+playerbar|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-test-vc269/Player-1.27.8-vc269-unsigned-153e8546.apk|36c6b4d0c96aecd040b2a7586b8e911c73f83dabba4e92f139caf8973ceb17b7|20041286|269
+fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
