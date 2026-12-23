@@ -135,15 +135,21 @@ run_ai_update() {
 
   echo '===== 1: the press, on the slowest network the emulator offers ====='
   echo "-- network: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
+  echo '-- the console speed setting did not slow the last run, so the interface itself is shaped now'
+  adb root >/dev/null 2>&1 || true; sleep 3; adb wait-for-device >/dev/null 2>&1 || true
+  adb shell 'tc qdisc del dev eth0 root' >/dev/null 2>&1 || true
+  echo "-- tc add: [$(adb shell 'tc qdisc add dev eth0 root tbf rate 40kbit burst 20kb latency 500ms' 2>&1 | tr -d '\r' | tail -2)]"
+  echo "-- tc show: [$(adb shell 'tc -s qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 300)]"
   m=$(au_low before '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
   [ -z "$m" ] && m=$(br_find_btn before 'تحديث التطبيق|تحديث الآن|^تحديث$|تحميل')
   if [ -z "$m" ]; then m='540|1467|true|تحديث (button position seen on the sheet in the last run)'; fi
   echo "-- the button: $m"
   br_tap_xy "$m"
-  au_burst dl 16
+  au_burst dl 24
   dump_fresh mid >/dev/null 2>&1 || true
   echo "-- the sheet during the transfer: [$(br_all mid 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes mid
+  echo "-- tc remove: [$(adb shell 'tc qdisc del dev eth0 root' 2>&1 | tr -d '\r' | tail -1)]"
   echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
   sleep 5
   tvc afterdl
