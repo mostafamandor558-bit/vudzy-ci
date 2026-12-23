@@ -189,12 +189,24 @@ run_ai_update() {
     echo '-- no update design on the update screen either'
   fi
 
-  echo '===== 4: Settings as a fallback, and the last screen ====='
+  echo '===== 4: Settings, scrolled to the bottom, where the update block sits ====='
   m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
   [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
   if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; fi
   capture set1
-  echo "-- settings: [$(br_all set1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
+  local i
+  for i in 1 2 3 4; do
+    capture "set-$i"
+    echo "-- set-$i text: [$(br_all "set-$i" 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
+    if au_has_update "set-$i"; then
+      echo "-- the update design is on set-$i after $i scrolls"
+      au_nodes "set-$i"
+      au_press_update "set-$i" dl
+      break
+    fi
+    adb shell input swipe 540 1600 540 600 400 >/dev/null 2>&1 || true
+    sleep 3
+  done
   dump_fresh final >/dev/null 2>&1 || true
   echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes final
