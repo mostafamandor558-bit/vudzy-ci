@@ -1,2 +1,2 @@
-# TV vc82 review test build (release tag tv-test-vc82, pre-release; the app manifest stays on vc79)
-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-test-vc82/vudzy-tv-1.0.82-vc82-d0bc0fb3.apk|006bc79f7349324ecce6ab623da393b21cd4a2783b14517e8bfcd1304471ed54|421571|82
+# TV vc85 under the live manifest at vc86: the notice end to end, then hero, gutter and settings
+tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc85/VudzyTV-1.0.85-vc85.apk|18244ea46e3bc63b30fcdf0fc82f059247b2da9364617334fdc73c3b6e733400|421571|85
