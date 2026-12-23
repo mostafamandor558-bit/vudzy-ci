@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# The shared update design, photographed from a real build: the card in the update area, the row
-# under it, and the sheet the app presents over itself once per version.
+# The shared update design, photographed from a real build.
 #
-# This file only adds a stage. Everything it needs (download+verify, install, dump, tap, capture,
-# and the B64 printing that keeps a truncated log from corrupting a PNG) lives in
-# ci/player-body-v2.sh, which is sourced below; run_review is redefined so the probe's own call
-# lands here when the manifest carries an aiupd line.
+# This round proves three things in order, with no taps before the first evidence:
+#   1. the sheet presents itself from the app's own check when the app opens,
+#   2. the card sits under it in the update area,
+#   3. the bar, the percentage and the byte line agree, seen mid-transfer on a slowed network.
+#
+# Everything it needs (download+verify, install, dump, tap, capture, and the B64 printing that
+# keeps a truncated log from corrupting a PNG) lives in ci/player-body-v2.sh, sourced below;
+# run_review is redefined so the probe's own call lands here when the manifest carries an aiupd line.
 #
 # A stage that cannot run returns non-zero and the job goes red. A green run that measured nothing
 # is the one outcome this file must never produce.
@@ -88,33 +91,9 @@ au_clear() { # $1 = dump label prefix: answer first-run and permission dialogs, 
   br_dialogs "$1" || true
 }
 
-au_shot_here() { # $1 = label: capture, then print the screen text and every labelled node with bounds
-  capture "$1"
-  echo "-- $1 text: [$(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
-  echo "-- $1 nodes:"
-  au_nodes "$1"
-}
-
-au_press_update() { # $1 = dump label, $2 = label prefix for the burst: press the button that opens the sheet, with the network slowed so the bar is catchable
-  local m
-  m=$(au_low "$1" '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل|نزّل|تثبيت|اعرض التحديث)$')
-  [ -z "$m" ] && m=$(br_find_btn "$1" 'تحديث التطبيق|تحديث الآن|تحميل|تنزيل')
-  if [ -z "$m" ]; then
-    echo "-- NOT MEASURED: no update button on $1"
-    return 0
-  fi
-  echo "-- the throttle before the press: [$(adb emu network speed edge 2>&1 | tr -d '\r' | tail -1)]"
-  echo "-- pressing: $m"
-  br_tap_xy "$m"
-  au_burst "$2" 6
-  echo "-- the throttle back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)]"
-  dump_fresh "$2-after" >/dev/null 2>&1 || true
-  echo "-- after the press: [$(br_all "$2-after" 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-}
-
 run_ai_update() {
-  local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m
-  echo '===== the shared update design: card, row, sheet ====='
+  local line url sha size vc apk dir=${OUT:-/tmp/ci} pkg=com.vudzy.ai installed devsha m m2 i
+  echo '===== the shared update design: the sheet on open, the card, the bar mid-transfer ====='
   line=$(grep -m1 '^aiupd|' ci/review-manifest.txt 2>/dev/null)
   [ -z "$line" ] && { echo '-- FAIL: no aiupd line in the manifest'; return 1; }
   url=$(printf '%s' "$line" | cut -d'|' -f2); sha=$(printf '%s' "$line" | cut -d'|' -f3)
@@ -127,9 +106,24 @@ run_ai_update() {
     echo '-- BUILD MISMATCH: the file is not the build the manifest names'; return 1
   fi
   if unzip -l "$apk" 2>/dev/null | grep -qE 'META-INF/.*\.(SF|RSA|DSA)'; then
-    echo '-- the APK is signed; it is installed as delivered, with no re-signing'
+    echo '-- the APK carries a v1 signature'
+  elif python3 - "$apk" <<'PYV'
+import sys
+d = open(sys.argv[1], 'rb').read()
+raise SystemExit(0 if b'APK Sig Block 42' in d else 1)
+PYV
+  then
+    echo '-- the APK carries a v2 signing block only; installing it as delivered'
   else
-    echo '-- WARNING: the APK carries no signature; installing it as delivered anyway'
+    echo '-- the APK is UNSIGNED (no v1 entries, no v2 signing block); signing it with a throwaway debug key'
+    local bt ks
+    bt=$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+    echo "-- build tools: [${bt:-none}]"
+    ks="$HOME/.android/debug.keystore"
+    if [ ! -f "$ks" ]; then mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000 2>&1 | tail -2; fi
+    if [ -n "$bt" ] && [ -x "$bt/zipalign" ]; then "$bt/zipalign" -f 4 "$apk" "$dir/ai-upd-aligned.apk" 2>&1 | tail -2; else cp "$apk" "$dir/ai-upd-aligned.apk"; fi
+    if [ -n "$bt" ] && [ -x "$bt/apksigner" ]; then "$bt/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out "$dir/ai-upd-signed.apk" "$dir/ai-upd-aligned.apk" 2>&1 | tail -3; fi
+    if [ -s "$dir/ai-upd-signed.apk" ]; then apk="$dir/ai-upd-signed.apk"; echo "-- the signed copy: [$(stat -c %s "$apk")] bytes"; fi
   fi
 
   echo '===== a clean device: nothing of this app was here before ====='
@@ -141,111 +135,57 @@ run_ai_update() {
   devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "$dir/dev-ai-upd.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-ai-upd.apk" | cut -d' ' -f1; done)
   echo "-- BUILD UNDER TEST: $pkg versionCode=${installed:-none} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=$vc"
   echo "-- the versionName the package reports: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')]"
+  echo "-- the signature the device holds: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -A1 'signatures' | tr '\n' ' ' | head -c 160)]"
   [ "$installed" != "$vc" ] && { echo '-- BUILD MISMATCH: the device is not running the versionCode in the manifest'; return 1; }
 
-  echo '===== 1: open it once, answer what it asks, and let its own update check run ====='
+  echo '===== 1: open it once and touch nothing ====='
   adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 18
-  au_clear pre
-  sleep 15
-  au_clear pre2
-  capture up1
-  echo "-- the first screen: [$(br_all up1 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)]"
-  if au_has_update up1; then
-    echo '-- the update surface is on the first screen by itself'
-    pr_b64_xml up1 || true
-    au_press_update up1 dl
+  sleep 5
+  echo '-- from here until the note, no tap and no key is sent: whatever is on screen is the app own doing'
+  au_burst open 10
+  tvc opensheet
+  echo "-- the first screen, untouched: [$(br_all opensheet 2>/dev/null | tr -s ' \n' ' ' | head -c 1800)]"
+  au_nodes opensheet
+  if au_has_update opensheet; then
+    echo '-- MEASURED: the sheet or the card is on screen without a tap'
   else
-    echo '-- the first screen carries no update surface; going to Settings and then About'
+    echo '-- NOT MEASURED: nothing about an update appeared on its own'
   fi
 
-  echo '===== 2: the tools list, where the update screen should be ====='
-  au_clear prehome
-  capture home1
-  echo "-- home: [$(br_all home1 2>/dev/null | tr -s ' \n' ' ' | head -c 900)]"
-  m=$(au_low home1 '^كل الأدوات$|^كل الادوات$')
-  [ -z "$m" ] && m=$(br_find home1 '^كل الأدوات$')
-  if [ -n "$m" ]; then echo "-- opening the tools list: $m"; br_tap_xy "$m"; sleep 6; else echo '-- NOT MEASURED: no tools control on home'; fi
-  capture tools1
-  au_shot_here tools1
+  echo '===== 2: clear whatever the system put in front of it, then read the screen again ====='
+  au_clear prompt
+  sleep 4
+  tvc afteropen
+  echo "-- after clearing the system prompt: [$(br_all afteropen 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
 
-  echo '===== 3: the update screen ====='
-  m=$(au_low tools1 'تحديثات التطبيق|^التحديثات$|تحديث التطبيق')
-  [ -z "$m" ] && m=$(br_find tools1 'تحديثات التطبيق|^التحديثات$')
-  if [ -n "$m" ]; then
-    echo "-- opening the update screen: $m"
-    br_tap_xy "$m"
-    au_burst updsheet 3
-    sleep 3
-  else
-    echo '-- NOT MEASURED: no update row in the tools list'
-  fi
-  capture upd1
-  au_shot_here upd1
-  if au_has_update upd1; then
-    echo '-- the update design is on this screen'
-    au_press_update upd1 dl
-  else
-    echo '-- no update design on the update screen either'
-  fi
-
-  echo '===== 4: Settings, scrolled to the bottom, where the update block sits ====='
-  m=$(au_low home1 '^(الإعدادات|Settings|إعدادات)$')
-  [ -z "$m" ] && m=$(br_find home1 '^الإعدادات$')
-  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; fi
-  capture set1
-  local i
-  for i in 1 2 3 4; do
-    capture "set-$i"
-    echo "-- set-$i text: [$(br_all "set-$i" 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
-    if au_has_update "set-$i"; then
-      echo "-- the update block is on set-$i after $i scrolls"
-      au_nodes "set-$i"
-      break
-    fi
+  echo '===== 3: the card in the update area ====='
+  m=$(au_low afteropen '^(الإعدادات|Settings|إعدادات)$')
+  [ -z "$m" ] && m=$(br_find afteropen '^الإعدادات$')
+  if [ -n "$m" ]; then echo "-- opening Settings: $m"; br_tap_xy "$m"; sleep 6; else echo '-- no Settings control; the card must already be on screen'; fi
+  for i in 1 2 3; do
+    tvc "set-$i"
+    echo "-- set-$i text: [$(br_all "set-$i" 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+    if au_has_update "set-$i"; then echo "-- the update block is on set-$i"; au_nodes "set-$i"; break; fi
     adb shell input swipe 540 1600 540 600 400 >/dev/null 2>&1 || true
     sleep 3
   done
-  m=$(au_low "set-$i" '^افتح$')
-  [ -z "$m" ] && m=$(au_low "set-$i" 'التحقق من التحديثات|تحديثات التطبيق|تحقق')
-  [ -z "$m" ] && m=$(br_find "set-$i" '^افتح$|التحقق من التحديثات')
+
+  echo '===== 4: the same surface a moment after the download starts, on a slowed network ====='
+  echo "-- the slow network before the press: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
+  m=$(au_low "set-$i" '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل|تثبيت)$')
+  [ -z "$m" ] && m=$(br_find_btn "set-$i" 'تحديث التطبيق|تحديث الآن|^تحديث$|تحميل')
   if [ -n "$m" ]; then
-    echo "-- running the app's own update check: $m"
-    echo "-- the slow network before the check: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
+    echo "-- the button: $m"
     br_tap_xy "$m"
-    au_burst pre 8
-    sleep 10
-    tvc card1
-    echo "-- the card screen: [$(br_all card1 2>/dev/null | tr -s ' \n' ' ' | head -c 1800)]"
-    au_nodes card1
-    echo "-- pressing the card button with the slow network still on"
-    m2=$(au_low card1 '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
-    [ -z "$m2" ] && m2=$(br_find_btn card1 'تحديث التطبيق|تحديث الآن|^تحديث$')
-    if [ -n "$m2" ]; then echo "-- the button: $m2"; br_tap_xy "$m2"; au_burst dl 10; else echo '-- NOT MEASURED: no update button on the card'; fi
-    sleep 2
-    tvc sheet1
-    echo "-- the sheet: [$(br_all sheet1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-    echo "-- the network back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
-    sleep 4
-    tvc sheet2
-    echo "-- the sheet after the download: [$(br_all sheet2 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-    echo '-- dismissing the sheet to see the card and the row under it in full'
-    m2=$(au_low sheet2 '^(إغلاق|رجوع|تم|لاحقا|لاحقاً|×)$')
-    [ -z "$m2" ] && m2=$(br_find sheet2 '^إغلاق$|^رجوع$')
-    if [ -n "$m2" ]; then echo "-- closing: $m2"; br_tap_xy "$m2"; else adb shell input tap 540 300 >/dev/null 2>&1 || true; fi
-    sleep 3
-    tvc card2
-    echo "-- the card without the sheet: [$(br_all card2 2>/dev/null | tr -s ' \n' ' ' | head -c 1800)]"
-    au_nodes card2
-    adb shell input swipe 540 1500 540 900 400 >/dev/null 2>&1 || true
-    sleep 3
-    tvc row1
-    echo "-- the row under the card: [$(br_all row1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
-    au_nodes row1
+    au_burst dl 12
+    tvc dlsheet
+    echo "-- the sheet mid-transfer: [$(br_all dlsheet 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   else
-    echo '-- NOT MEASURED: no update check row on the scrolled screen'
+    echo '-- NOT MEASURED: no update button on the card'
   fi
-  dump_fresh final >/dev/null 2>&1 || true
+  echo "-- the network back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
+  sleep 5
+  tvc final
   echo "-- the last screen: [$(br_all final 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
   au_nodes final
   echo "-- every fatal line: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|Process: '"$pkg" | tail -6 | tr '\n' '|' | head -c 700)]"

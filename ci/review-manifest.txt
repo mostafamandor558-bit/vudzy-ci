@@ -1,2 +1,2 @@
-# Vudzy AI vc32: the shared update design - the card in the update area, the row under it, the sheet
-aiupd|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-photo-vc32/vudzy-ai-photo-vc32-updkit-47b8f25d.apk|9812470a7e8ad67f3297b6eed633094018cd0b0f02ba7bc37fe2fadfe09fef1e|433082|32
+# Vudzy AI vc32 (second photo copy): the sheet on open, the card, the bar mid-transfer
+aiupd|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-photo-vc32b/ai-photo-vc32-updkit-unsigned-c49b4432.apk|c31d1151575268286d6f451bb0536e613d37d48d670b40c439c3319776739027|422003|32
