@@ -1,3 +1,2 @@
-# Player vc269: the Me screen Background updates row and the playback bar with the skip cue
-playerbar|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-test-vc269/Player-1.27.8-vc269-unsigned-153e8546.apk|36c6b4d0c96aecd040b2a7586b8e911c73f83dabba4e92f139caf8973ceb17b7|20041286|269
-fixture|https://archive.org/download/DuckandC1951/DuckandC1951_512kb.mp4|ab0a244f9705792c8b24e9ab1e1f85a7d8ea0c3c1b8cbf8810271e608b6578b6|39240901
+# Vudzy AI vc32: the shared update design - the card in the update area, the row under it, the sheet
+aiupd|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/ai-photo-vc32/vudzy-ai-photo-vc32-updkit-47b8f25d.apk|9812470a7e8ad67f3297b6eed633094018cd0b0f02ba7bc37fe2fadfe09fef1e|433082|32
