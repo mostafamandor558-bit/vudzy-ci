@@ -211,13 +211,37 @@ run_ai_update() {
   [ -z "$m" ] && m=$(br_find "set-$i" '^افتح$|التحقق من التحديثات')
   if [ -n "$m" ]; then
     echo "-- running the app's own update check: $m"
+    echo "-- the slow network before the check: [$(adb emu network speed gsm 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay gprs 2>&1 | tr -d '\r' | tail -1)]"
     br_tap_xy "$m"
-    au_burst check 3
-    sleep 6
-    capture checked
-    echo "-- after the check: [$(br_all checked 2>/dev/null | tr -s ' \n' ' ' | head -c 1600)]"
-    au_nodes checked
-    if au_has_update checked; then au_press_update checked dl; fi
+    au_burst pre 8
+    sleep 10
+    tvc card1
+    echo "-- the card screen: [$(br_all card1 2>/dev/null | tr -s ' \n' ' ' | head -c 1800)]"
+    au_nodes card1
+    echo "-- pressing the card button with the slow network still on"
+    m2=$(au_low card1 '^(تحديث التطبيق|تحديث الآن|تحديث|تحميل|تنزيل)$')
+    [ -z "$m2" ] && m2=$(br_find_btn card1 'تحديث التطبيق|تحديث الآن|^تحديث$')
+    if [ -n "$m2" ]; then echo "-- the button: $m2"; br_tap_xy "$m2"; au_burst dl 10; else echo '-- NOT MEASURED: no update button on the card'; fi
+    sleep 2
+    tvc sheet1
+    echo "-- the sheet: [$(br_all sheet1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+    echo "-- the network back to full: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
+    sleep 4
+    tvc sheet2
+    echo "-- the sheet after the download: [$(br_all sheet2 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+    echo '-- dismissing the sheet to see the card and the row under it in full'
+    m2=$(au_low sheet2 '^(إغلاق|رجوع|تم|لاحقا|لاحقاً|×)$')
+    [ -z "$m2" ] && m2=$(br_find sheet2 '^إغلاق$|^رجوع$')
+    if [ -n "$m2" ]; then echo "-- closing: $m2"; br_tap_xy "$m2"; else adb shell input tap 540 300 >/dev/null 2>&1 || true; fi
+    sleep 3
+    tvc card2
+    echo "-- the card without the sheet: [$(br_all card2 2>/dev/null | tr -s ' \n' ' ' | head -c 1800)]"
+    au_nodes card2
+    adb shell input swipe 540 1500 540 900 400 >/dev/null 2>&1 || true
+    sleep 3
+    tvc row1
+    echo "-- the row under the card: [$(br_all row1 2>/dev/null | tr -s ' \n' ' ' | head -c 1400)]"
+    au_nodes row1
   else
     echo '-- NOT MEASURED: no update check row on the scrolled screen'
   fi
