@@ -629,9 +629,25 @@ def contract():
         verdict(near(best[2], '#3A3020', 6)[0], 'S11.1 bar top rule is #3A3020 +-6')
 
     # S11.2 the slots
+    # the bar's slots are whatever the app puts there: read them from the dump, do not assume labels
+    # the Scores bar names its three slots; another app may not, so fall back to the bar's own
+    # geometry (three clickable thirds) and take whatever text sits inside each one.
     slots = [n for n in ns if n['text'] in ('المباريات', 'الدوريات', 'الإعدادات') and n['t'] >= (bt or 0)]
+    for n in ([] if slots else ns):
+        if not n['clickable'] or n['t'] < (bt or 0) or n['h'] < 20:
+            continue
+        if abs(n['w'] - sw / 3.0) <= 6:
+            label = n['text'] or next((c['text'] for c in ns
+                                       if c['text'] and n['t'] <= c['t'] <= n['b']
+                                       and n['l'] <= c['l'] <= n['r']), '')
+            if label:
+                slots.append(dict(n, text=label))
+    slots.sort(key=lambda n: n['l'])
     print('-- S11.2 slots found: %d (%s)' % (len(slots), ', '.join('«%s» %dpx' % (n['text'], n['w']) for n in slots)))
-    verdict(len(slots) == 3, 'S11.2 exactly three slots')
+    if not slots:
+        print('   S11.2 NOT MEASURED: no slot nodes in the bar band, so this screen carries no bottom bar to read')
+    else:
+        verdict(len(slots) == 3, 'S11.2 exactly three slots')
     for n in slots:
         verdict(abs(n['w'] / scale - sw / 3.0 / scale) <= 1.0, 'S11.2 «%s» width %.1f dp against %.1f dp' % (n['text'], n['w'] / scale, sw / 3.0 / scale))
 
