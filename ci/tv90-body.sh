@@ -83,10 +83,11 @@ tv90_tap() { # $1 = regex: taps the lowest clickable node whose text or descript
  return 0
 }
 
-tv90_shot() { # $1 = label: capture, say what the screen holds, print the picture
+tv90_shot() { # $1 = label: capture the picture, dump the screen, say what it holds, print the picture
+ capture "$1" >/dev/null 2>&1 || true
  echo "-- [$1] what the screen says: $(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1200)"
  echo "-- [$1] the window on top: $(pr_focus)"
- echo "-- [$1] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in |AndroidRuntime' | tail -3 | tr '\n' '|' | head -c 300)"
+ echo "-- [$1] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -3 | tr '\n' '|' | head -c 300)"
  pr_b64 "$1" || true
 }
 
@@ -178,6 +179,7 @@ PYZ
  echo '===== 3: the hero on the home screen ====='
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 14
+ capture first >/dev/null 2>&1 || true
  echo "-- the first screen: [$(br_all first 2>/dev/null | tr -s ' \n' ' ' | head -c 600)]"
  if [ -n "$(tv90_find 'Allow|السماح')" ]; then
  echo '-- the system background prompt is up; answering it the way the owner would'
@@ -209,7 +211,6 @@ PYZ
  tv90_tap 'دور على|ابحث|search' || echo '-- the field was not tappable; typing into the focused view'
  adb shell input text 'simpsons' >/dev/null 2>&1 || true
  sleep 10
- echo '-- the search screen says: [$(br_all tv90-search 2>/dev/null | tr -s ' \n' ' ' | head -c 900)]'
  tv90_shot tv90-search
  dump_fresh tv90-search >/dev/null 2>&1 || true
  echo '-- the search screen nodes:'

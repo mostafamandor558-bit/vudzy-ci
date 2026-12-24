@@ -115,9 +115,11 @@ tx_tap() { # $1 = regex: taps the lowest clickable node whose text or descriptio
  return 0
 }
 
-tx_shot() { # $1 = label: capture, say what the screen holds, print the picture
+tx_shot() { # $1 = label: capture the picture, dump the screen, say what it holds, print the picture
+ capture "$1" >/dev/null 2>&1 || true
  echo "-- [$1] the screen says: $(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1100)"
  echo "-- [$1] the window on top: $(pr_focus)"
+ echo "-- [$1] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -3 | tr '\n' '|' | head -c 300)"
  pr_b64 "$1" || true
 }
 
