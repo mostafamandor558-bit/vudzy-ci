@@ -75,6 +75,14 @@ PYD
 }
 
 
+px_contract() { # $1 = label: the TEXTURE contract checks, each as a PASS or FAIL with its number
+ local l=$1 shot xml
+ shot="${OUT:-/tmp/ci}/shots/$l.png"
+ xml="${OUT:-/tmp/ci}/ui/$l.xml"
+ [ -s "$shot" ] && [ -s "$xml" ] || { echo "-- [$l] contract NOT MEASURED: no picture or no dump"; return 1; }
+ python3 ci/px.py contract "$shot" "$xml" "${DEN:-420}" "$l" || echo "-- [$l] contract NOT MEASURED: the measurement itself failed"
+}
+
 sc_clickables() { # $1 = dump label: every node that actually takes a tap, with its height in dp and the text inside it
  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${DEN:-420}" "$1" <<'PYC'
 import sys, re, xml.etree.ElementTree as ET
@@ -170,6 +178,7 @@ run_scores83() {
   tx_nodes sc-leagues || true
   sc_clickables sc-leagues
   px_audit sc-leagues
+  px_contract sc-leagues
  else
   echo '-- [sc-leagues] NOT MEASURED: nothing on the screen is called «الدوريات»'
  fi
@@ -183,6 +192,7 @@ run_scores83() {
   echo "-- S3.5 the view hierarchy, for a textSize the accessibility dump does not carry:"
   adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aiE 'textSize|TextView' | head -12 | sed 's/^/   /' || true
   px_audit sc-settings
+  px_contract sc-settings
   if tx_dump __upd >/dev/null 2>&1 && grep -q 'تحديث' "${OUT:-/tmp/ci}/ui/__upd.xml" 2>/dev/null; then
    echo '-- an update card is on the settings screen; photographing it on its own'
    tx_shot sc-update
@@ -194,6 +204,25 @@ run_scores83() {
  else
   echo '-- [sc-settings] NOT MEASURED: nothing on the screen is called «الإعدادات»'
  fi
+
+ say "S3.5 the type: the same two screens at font_scale 1.3, then back to 1.0"
+ adb shell settings put system font_scale 1.3 >/dev/null 2>&1 || true
+ sleep 2
+ adb shell am force-stop app.vd.scores >/dev/null 2>&1 || true
+ adb shell monkey -p app.vd.scores -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+ sleep 12
+ tx_tap '^الدوريات$' >/dev/null 2>&1 || true
+ sleep 6
+ tx_shot sc-leagues-13
+ px_audit sc-leagues-13
+ if tx_tap '^الإعدادات$'; then
+  sleep 6
+  tx_shot sc-settings-13
+  px_audit sc-settings-13
+  sc_clickables sc-settings-13
+ fi
+ adb shell settings put system font_scale 1.0 >/dev/null 2>&1 || true
+ echo '-- the font scale was put back to 1.0'
 
  say "the numbers, one line each"
  echo '-- every number above was printed next to the screen it was read from, and the picture it was read off'
