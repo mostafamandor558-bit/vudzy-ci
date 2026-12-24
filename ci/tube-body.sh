@@ -31,6 +31,22 @@ tb_texts() { # $1 = dump label
   grep -o 'text="[^"]*"' "$OUT/ui/$1.xml" 2>/dev/null | sed 's/^text="//; s/"$//' | grep -v '^$' | sort -u | tr '\n' '|' | head -c 1500
 }
 
+tb_nodes() { # $1 = dump label: text|desc|bounds for every labelled node, so an icon control is findable
+  python3 - "$1" "$OUT" <<'PYN'
+import sys, xml.etree.ElementTree as ET
+label, out = sys.argv[1], sys.argv[2]
+try: root = ET.parse('%s/ui/%s.xml' % (out, label)).getroot()
+except Exception: print('NO-DUMP'); raise SystemExit(0)
+items = []
+for n in root.iter('node'):
+    t = (n.get('text') or '')[:24]
+    d = (n.get('content-desc') or '')[:24]
+    if not t and not d: continue
+    items.append('%s|%s|%s' % (t, d, n.get('bounds', '')))
+print(' ;; '.join(items[:60]))
+PYN
+}
+
 tb_rowbounds() { # $1 = dump label, $2 = a regex the row must match: prints text + bounds + height in px
   python3 - "$1" "$2" "$OUT" <<'PYR'
 import re, sys, xml.etree.ElementTree as ET
@@ -163,6 +179,7 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
   tb_launch
   capture tb-01-home
   echo "-- the app on open: $(tb_texts tb-01-home)"
+  echo "-- home nodes: $(tb_nodes tb-01-home)"
 
   # ---------------- A. the settings engine row ----------------
   say "tube A: Settings -> Download settings -> the engine row"
@@ -208,7 +225,7 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
     tap_any_text "رابط ملف مباشر" "Direct file" "تحميل" "Download" >/dev/null 2>&1 || true
     echo "-- no «تحميل سريع» on the sheet; pressed the first download control instead"
   fi
-  sleep 5
+  sleep 1   # the runner pulls 62 MB in a few seconds, so the poll has to start at once
   capture tb-05-started
   echo "-- 5s after pressing download: $(tb_texts tb-05-started)"
   # kill as soon as the file on disk is big enough that a restart from zero is unmistakable
