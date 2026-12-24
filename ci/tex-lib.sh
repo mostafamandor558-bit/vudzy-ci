@@ -87,22 +87,31 @@ tx_install() { # $1 = label, $2 = apk path, $3 = package, $4 = expected versionC
  echo "-- [$label] the device is running exactly the copy this run installed"
 }
 
-tx_dump() { # $1 = label: write $OUT/ui/$1.xml, retrying, and say plainly why when it fails
- local label=$1 i=0 err out
+tx_dump() { # $1 = label: write $OUT/ui/$1.xml from a FRESH dump, and say what it holds
+ local label=$1 i=0 err out nodes labels
  out="${OUT:-/tmp/ci}/ui/$1.xml"
  mkdir -p "${OUT:-/tmp/ci}/ui"
  rm -f "$out"
- while [ "$i" -lt 6 ]; do
- err=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
- adb shell cat /sdcard/ui.xml > "$out" 2>/dev/null || true
- if [ -s "$out" ] && grep -q 'hierarchy' "$out"; then return 0; fi
- i=$((i + 1))
- echo "-- the dump on $label did not come back (try $i of 6): [$err]"
- sleep 2
+ while [ "$i" -lt 5 ]; do
+  adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
+  if ! grep -q '<hierarchy' "$out" 2>/dev/null; then
+   adb shell rm -f /sdcard/ui.xml >/dev/null 2>&1 || true
+   err=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
+   adb pull /sdcard/ui.xml "$out" >/dev/null 2>&1 || true
+   grep -q '<hierarchy' "$out" 2>/dev/null || echo "-- the dump on $label did not come back (try $((i + 1)) of 5): [$err]"
+  fi
+  if grep -q '<hierarchy' "$out" 2>/dev/null; then
+   nodes=$(grep -c '<node ' "$out" 2>/dev/null || true)
+   labels=$(grep -o 'text="[^"]*"' "$out" 2>/dev/null | grep -vc 'text=""' || true)
+   echo "-- dump $label: ${nodes:-0} nodes, ${labels:-0} with text, root $(grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' "$out" | head -1)"
+   echo "-- dump $label first labels: $(grep -o 'text="[^"]*"' "$out" | grep -v 'text=""' | head -3 | tr '\n' ' ')"
+   if [ "${labels:-0}" -gt 0 ]; then return 0; fi
+   echo "-- the dump on $label came back with no labelled node at all"
+  fi
+  i=$((i + 1))
+  sleep 2
  done
- adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
- if [ -s "$out" ] && grep -q 'hierarchy' "$out"; then echo "-- the dump on $label came back through exec-out after 6 tries"; return 0; fi
- echo "-- DUMP FAILED on $label: the screen returned no accessibility tree, so nothing on it can be measured"
+ echo "-- DUMP FAILED on $label: no accessibility tree with a label on it, so nothing on this screen can be measured"
  rm -f "$out"
  return 1
 }

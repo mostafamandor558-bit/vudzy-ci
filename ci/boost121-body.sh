@@ -86,6 +86,31 @@ bz_dialog() { # clear a system dialog that got in front of the app, and say what
  return 0
 }
 
+bz_intro() { # the app's own first-run dialog: answer it, then say what the screen holds now
+ local i=0 hit x y lab
+ while [ "$i" -lt 3 ]; do
+  tx_dump bz-intro >/dev/null 2>&1 || return 1
+  hit=$(bz_exact 'موافق|متابعة|التالي|ابدأ|حسناً|Agree|Continue|Next|Got it')
+  if [ -z "$hit" ]; then
+   [ "$i" -gt 0 ] && echo "-- the app's own first-run dialog is gone after $i answer(s)"
+   return 0
+  fi
+  x=$(printf '%s' "$hit" | cut -d'|' -f1); y=$(printf '%s' "$hit" | cut -d'|' -f2); lab=$(printf '%s' "$hit" | cut -d'|' -f3)
+  echo "-- answering the app's own dialog: tap ($x,$y) «$lab»"
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 4
+  i=$((i + 1))
+ done
+ return 0
+}
+
+bz_apptext() { # $1 = dump label: does this dump hold the app's own text, or something else
+ local n
+ n=$(grep -c 'Vudzy Boost\|الرئيسية\|التطبيقات\|شارك التطبيق' "${OUT:-/tmp/ci}/ui/$1.xml" 2>/dev/null || true)
+ echo "-- [$1] nodes that carry the app's own text: ${n:-0}"
+ [ "${n:-0}" -gt 0 ] || echo "-- [$1] WARNING: this dump does not hold the app's own text, so its node bounds are not the app's screen"
+}
+
 bz_in_front() { # $1 = the package: is it the app in front, or a system screen
  case "$(pr_focus)" in
  *"$1"*) return 0 ;;
@@ -134,7 +159,7 @@ bz_decoys() { # install empty APKs that carry a game's package name, so the game
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$pkg" android:versionCode="1" android:versionName="1.0">
   <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="33" />
-  <application android:label="$pkg" android:appCategory="game">
+  <application android:label="$pkg" android:appCategory="game" android:hasCode="false">
     <activity android:name=".Main" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
@@ -188,7 +213,9 @@ run_boost121() {
  sleep 14
  echo "-- the window after the first launch: $(pr_focus)"
  bz_dialog || true
+ bz_intro || true
  tx_shot boost-first
+ bz_apptext boost-first
  echo '-- the first screen nodes, with heights in dp:'
  tx_nodes boost-first
  echo "-- the first launch crashes: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -3 | tr '\n' '|' | head -c 300)]"
@@ -196,6 +223,7 @@ run_boost121() {
  echo '===== 1: the surface ====='
  if bz_in_front "$pkg"; then
   tx_shot boost-surface
+ bz_apptext boost-surface
   echo '-- every node in the 76 to 100 dp band, which is where a 92dp row would sit:'
   bz_band boost-surface 200 262
   echo '-- the whole screen, with heights in dp:'
@@ -210,6 +238,7 @@ run_boost121() {
  adb shell input swipe 540 1200 540 800 400 >/dev/null 2>&1 || true
  sleep 3
  tx_shot boost-gamerow
+ bz_apptext boost-gamerow
  echo '-- every node in the 76 to 100 dp band after the scroll:'
  bz_band boost-gamerow 200 262
  echo '-- the whole screen after the scroll:'
@@ -219,6 +248,7 @@ run_boost121() {
  if bz_tap_exact 'التطبيقات|Apps'; then
   sleep 7
   tx_shot boost-apps
+  bz_apptext boost-apps
   echo "-- the window now: $(pr_focus)"
   echo '-- every node in the 57 to 80 dp band, which is where a 72dp row would sit:'
   bz_band boost-apps 150 210
@@ -232,6 +262,7 @@ run_boost121() {
  if bz_tap_exact 'الإعدادات|إعدادات|Settings'; then
   sleep 7
   tx_shot boost-settings
+  bz_apptext boost-settings
   echo '-- the settings nodes:'
   tx_nodes boost-settings
  elif bz_tap_exact 'إعدادات الـVPN|إعدادات VPN'; then
@@ -248,6 +279,7 @@ run_boost121() {
  sleep 12
  bz_dialog || true
  tx_shot boost-bar
+ bz_apptext boost-bar
  echo "-- the window now: $(pr_focus)"
  echo '-- the bar labels and the bar container, in px and dp:'
  tx_bar boost-bar 'التطبيقات' 'الرئيسية'
