@@ -1,0 +1,76 @@
+name: mx-player-arm64
+
+# The MX Player APK has arm64-v8a and armeabi-v7a libraries only. This job tries it on an arm64
+# image, which on an x86_64 host runs without KVM: slow, capped, and it reports what it got.
+# No secrets, empty permissions, no credentials in the checkout.
+on:
+  workflow_dispatch:
+    inputs:
+      cap_min:
+        description: minutes to wait for the arm64 image to boot
+        required: false
+        default: '40'
+
+permissions: {}
+
+concurrency:
+  group: emulator-review
+  cancel-in-progress: false
+
+jobs:
+  emulator-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prove the job holds no token
+        run: |
+          set -u
+          env | grep -iE '^(GH_TOKEN|VUDZY_RW_TOKEN|GITHUB_TOKEN)=' || echo "no token variables in the environment"
+          if git config --get-regexp 'http\..*extraheader' >/dev/null 2>&1; then echo "::error::the checkout left credentials in git config"; exit 1; fi
+          echo "no credentials in git config"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          for p in /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk; do
+            [ -d "$p" ] && sudo rm -rf --one-file-system "$p" && echo "removed $p"
+          done
+          df -h /
+
+      - name: MX Player on arm64
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          CAP_MIN: ${{ inputs.cap_min }}
+        with:
+          api-level: 30
+          target: google_apis
+          arch: arm64-v8a
+          force-avd-creation: true
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -no-snapshot
+          disable-animations: true
+          emulator-boot-timeout: 3000
+          script: |
+            bash -c 'bash ci/mx-arm64.sh'
+
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mx-arm64-evidence
+          path: |
+            /tmp/ci/shots
+            /tmp/ci/ui
+          retention-days: 1
+          if-no-files-found: warn
