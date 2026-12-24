@@ -183,7 +183,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  sz=$(stat -c%s "$apk" 2>/dev/null || echo 0)
  got=$(sha256sum "$apk" 2>/dev/null | cut -d' ' -f1)
  echo "-- [$label] download -> $sz bytes sha256=${got:-none} (expected $size bytes, $sha)"
- if [ "$sz" != "$size" ] || [ "$got" != "$sha" ]; then
+ if { [ -n "$size" ] && [ "$sz" != "$size" ]; } || [ "$got" != "$sha" ]; then
  echo "-- [$label] NOT MEASURED: the downloaded file is not the build named in the manifest"
  return 1
  fi
@@ -287,6 +287,17 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  echo "-- [$label] first screen texts: ${t1:-}"
  echo "-- [$label] first screen nodes: $(rv_nodes)"
  echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"
+ case "$label" in
+ smoke*)
+   if ! run_smoke "$pkg" "$label"; then
+     adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+     echo "-- [$label] the smoke pass did not produce a verdict; the job fails"
+     return 1
+   fi
+   adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+   echo "-- [$label] app force-stopped"
+   return 0 ;;
+ esac
  if [ "$label" = player ]; then
  player_review "$label" || { adb shell am force-stop "$pkg" >/dev/null 2>&1 || true; echo "-- [$label] a player stage did not produce a verdict; the job fails"; return 1; }
  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
@@ -352,6 +363,7 @@ run_review() {
  source ci/scores83-body.sh; run_scores83; return $?
  fi
  if [ -f ci/tube-body.sh ]; then source ci/tube-body.sh; fi
+ if [ -f ci/smoke-body.sh ]; then source ci/smoke-body.sh; fi
  source ci/player-review.sh
  if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
  say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"
