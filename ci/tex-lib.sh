@@ -79,9 +79,17 @@ tx_install() { # $1 = label, $2 = apk path, $3 = package, $4 = expected versionC
  echo "-- [$label] install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
  installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
  vn=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')
- devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "$dir/dev-$label.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-$label.apk" | cut -d' ' -f1; done)
+ devsha=''
+ local try
+ for try in 1 2 3 4; do
+  adb wait-for-device >/dev/null 2>&1 || true
+  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "$dir/dev-$label.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-$label.apk" | cut -d' ' -f1; done)
+  [ -n "$devsha" ] && break
+  echo "-- [$label] the device did not answer the apk pull (try $try of 4); waiting for it"
+  sleep 4
+ done
  echo "-- [$label] BUILD UNDER TEST: $pkg versionCode=${installed:-none} versionName=${vn#versionName=} apk_sha256=${devsha:-none} installed_copy_sha256=$sha manifest_version_code=$wantvc"
- echo "-- [$label] the density the device reports: [$(adb shell wm density 2>/dev/null | tr -d '\r')]"
+ echo "-- [$label] the density the device reports: [$(adb shell wm density 2>/dev/null | tr -d '\r' | tr '\n' ' ')]"
  [ "$installed" != "$wantvc" ] && { echo "-- BUILD MISMATCH[$label]: the device is not running the versionCode the manifest names"; return 1; }
  [ "${devsha:-}" != "$sha" ] && { echo "-- BUILD MISMATCH[$label]: the apk on the device is not the copy this run installed"; return 1; }
  echo "-- [$label] the device is running exactly the copy this run installed"
