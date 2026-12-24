@@ -83,6 +83,23 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           script: |
+            # Resolution gate: the AVD's own config.ini wins over -skin (run 51618853678 booted at
+            # 320x640), and every dp band this harness holds builds to was measured at 1080x1920/420dpi.
+            # Set it, read it back, and refuse to install or measure anything if it did not take.
+            adb shell wm size 1080x1920
+            adb shell wm density 420
+            sleep 2
+            GOT=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
+            DEN=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
+            echo "resolution gate: wm size=$GOT density=$DEN (the dp bands assume 1080x1920 at 420)"
+            if [ "$GOT" != "1080x1920" ]; then
+              echo "::error::the emulator is $GOT, not 1080x1920 - refusing to install or measure anything on a screen the bands do not describe"
+              exit 1
+            fi
+            if [ "$DEN" != "420" ]; then
+              echo "::error::the emulator is at ${DEN}dpi, not 420 - every dp number would be off by the ratio"
+              exit 1
+            fi
             bash ci/emulator-probe.sh
 
       - name: Upload evidence
