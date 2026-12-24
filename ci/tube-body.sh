@@ -89,22 +89,43 @@ tb_scroll_to() { # $1 = regex that must appear in the dump
   echo "-- never appeared: $1"; return 1
 }
 
-tb_partial() { # prints "size<TAB>path" for the biggest candidate download, from a plain ls
-  adb shell ls -l /sdcard/Download /sdcard/Movies 2>/dev/null | tr -d '\r' | python3 -c "
-import sys, re
-best = (0, 'none')
-for line in sys.stdin:
-    m = re.match(r'-\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+(.+)$', line.strip())
-    if not m: continue
-    size, path = int(m.group(1)), m.group(2).strip()
-    if path in ('.', '..') or path.endswith('/'): continue
-    if size > best[0]: best = (size, path)
-print('%d\t%s' % best)
-"
+tb_partial() { # size of OUR download only: the biggest file under the download folders whose name has "buck"
+  adb shell "ls -l /sdcard/Download/VideoSaver/Video /sdcard/Download 2>/dev/null" | tr -d '\r' \
+    | awk '$NF ~ /buck/ {print $5" "$NF}' | sort -rn | head -1 \
+    | awk '{print ($1=="" ? 0 : $1)"\t"($2=="" ? "none" : $2)}'
 }
 
-tb_allfiles() { # every file in the two download folders, biggest first
-  adb shell ls -l /sdcard/Download /sdcard/Movies 2>/dev/null | tr -d '\r' | awk '$5 ~ /^[0-9]+$/ && $NF !~ /:$/ {print $5" "$NF}' | sort -rn | head -6 | tr '\n' ' '
+tb_allfiles() { # the files in the app's download folders, biggest first
+  adb shell "ls -l /sdcard/Download/VideoSaver/Video /sdcard/Download 2>/dev/null" | tr -d '\r' \
+    | awk '$5 ~ /^[0-9]+$/ && $NF !~ /:$/ {print $5" "$NF}' | sort -rn | head -6 | tr '\n' ' '
+}
+
+tb_tap_desc() { # $1 = needle in content-desc: the icon-only controls carry their label there
+  local xy
+  dump_fresh tb-desc >/dev/null 2>&1 || true
+  xy=$(python3 - "$1" "$OUT" <<'PYD'
+import re, sys, xml.etree.ElementTree as ET
+needle, out = sys.argv[1], sys.argv[2]
+try: root = ET.parse('%s/ui/tb-desc.xml' % out).getroot()
+except Exception: raise SystemExit(1)
+parent = {c: p for p in root.iter('node') for c in p}
+def centre(n):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m: return None
+    x1, y1, x2, y2 = map(int, m.groups()); return ((x1+x2)//2, (y1+y2)//2)
+for n in root.iter('node'):
+    if needle not in (n.get('content-desc') or ''): continue
+    t, cur = n, n
+    while cur is not None:
+        if cur.get('clickable') == 'true': t = cur; break
+        cur = parent.get(cur)
+    pt = centre(t) or centre(n)
+    if pt: print(pt[0], pt[1]); raise SystemExit(0)
+raise SystemExit(1)
+PYD
+)
+  [ -z "${xy:-}" ] && { echo "-- no content-desc match for: $1"; return 1; }
+  echo "-- tap desc '$1' at $xy"; adb shell input tap $xy; sleep 3; return 0
 }
 
 tb_mapkeys() { # the range map itself: every pref line that carries the v2|total|sha256 key
@@ -145,7 +166,7 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
 
   # ---------------- A. the settings engine row ----------------
   say "tube A: Settings -> Download settings -> the engine row"
-  tap_any_text "الإعدادات" "Settings" >/dev/null 2>&1 || tap_exact "الإعدادات" >/dev/null 2>&1 || true
+  { tap_any_text "الإعدادات" "Settings" >/dev/null 2>&1 || tb_tap_desc "إعدادات" || tb_tap_desc "Settings" || tb_tap_desc "gear"; } || true
   sleep 4
   capture tb-02-settings
   echo "-- the settings list: $(tb_texts tb-02-settings)"
