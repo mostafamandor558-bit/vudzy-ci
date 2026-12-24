@@ -165,10 +165,19 @@ run_tv90() {
     *HomeActivity*) echo "-- back on home after $((i - 1)) press(es)"; break ;;
    esac
    if tv_tap_any '^رجوع$|^‹$|^<'; then sleep 5; else
-    echo '-- no on-screen back was found; starting HomeActivity directly instead of pressing BACK'
-    adb shell am force-stop com.vudzy.tv >/dev/null 2>&1
+    # no force-stop here: the hero reads the history the app holds, and killing the process
+    # is exactly what emptied it on vc94 and vc97. Start Home on top of the live process.
+    echo '-- no on-screen back was found; bringing HomeActivity to the front without killing the app'
     adb shell am start -n com.vudzy.tv/com.vudzy.tv.HomeActivity >/dev/null 2>&1
-    sleep 10; break
+    sleep 8
+    F2=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus)
+    case "$F2" in
+     *HomeActivity*) break ;;
+     *) echo '-- HomeActivity did not come to the front; relaunching the app instead'
+        adb shell am force-stop com.vudzy.tv >/dev/null 2>&1
+        adb shell am start -n com.vudzy.tv/com.vudzy.tv.HomeActivity >/dev/null 2>&1
+        sleep 10; break ;;
+    esac
    fi
   done
   tx_shot tv-home-after
