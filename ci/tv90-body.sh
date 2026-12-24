@@ -184,6 +184,20 @@ run_tv90() {
   tx_nodes tv-home-after || true
   echo '-- the hero capture: home after one title was opened, which is the only state the hero draws in'
   tv_contract tv-home-after
+  # the hero only draws once something has actually been played, so try to play from here.
+  # Whatever appears is the result: an empty player is a finding, not a failed step.
+  echo '-- 3b: playing the first thing on this page, because the hero reads playback history'
+  if tv_tap_any '^تشغيل$|^play$|^▶|شاهد'; then
+   echo '-- tapped a play control'
+  else
+   tv_first_card 480 200 400 >/dev/null 2>&1 || true
+  fi
+  sleep 15
+  tx_shot tv-player
+  tx_nodes tv-player || true
+  echo '-- [tv-player] after the play tap the window on top is:'
+  adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus || true
+  tv_contract tv-player
  else
   echo '-- NOT MEASURED: no search entry was found on the home screen, so the hero cannot be produced'
  fi
