@@ -131,6 +131,7 @@ def nodes(xml_path):
             'text': (n.get('text') or '').strip(),
             'desc': (n.get('content-desc') or '').strip(),
             'clickable': n.get('clickable') == 'true',
+            'attrs': dict(n.attrib),
             'l': l, 't': t, 'r': r, 'b': bo,
             'w': r - l, 'h': bo - t,
         })
@@ -276,4 +277,233 @@ def main():
              ','.join('%.1f' % i[2] for i in inks[:4]) or 'NOT MEASURED'))
 
 
-main()
+
+
+# ---------------------------------------------------------------- audit mode
+# The TEXTURE contract asks for named, pass/fail numbers. This mode prints each one with its
+# check id, the raw sampled value, and the unit, so a pass or a fail is read off the number.
+
+def hexc(c):
+    return '#%02X%02X%02X' % (int(c[0]), int(c[1]), int(c[2]))
+
+
+def mode_of(vals):
+    if not vals:
+        return None
+    freq = {}
+    for v in vals:
+        k = int(round(v))
+        freq[k] = freq.get(k, 0) + 1
+    return max(freq.items(), key=lambda kv: kv[1])[0]
+
+
+def patch_stats(img, x0, y0, x1, y1):
+    vals = []
+    for y in range(max(0, y0), min(img.h, y1 + 1)):
+        for x in range(max(0, x0), min(img.w, x1 + 1)):
+            vals.append(lum(img.px(x, y)))
+    if not vals:
+        return None, None, None
+    m = sum(vals) / len(vals)
+    sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+    mo = mode_of(vals)
+    above = sum(1 for v in vals if v >= mo + 4)
+    return sd, mo, 100.0 * above / len(vals)
+
+
+def hairline_in(img, rect, scale):
+    """The separator at the bottom of a row: its y, colour, and the x range it actually covers."""
+    l, t, r, b = [int(rect[k] * s) for k, s in (('l', scale[0]), ('t', scale[1]), ('r', scale[0]), ('b', scale[1]))]
+    fill_l = lum(img.px(max(0, l + 4), t + (b - t) // 2))
+    best = None
+    for y in range(max(0, b - 4), min(img.h, b + 6)):
+        run = 0
+        longest = 0
+        x0 = x1 = None
+        start = None
+        for x in range(0, img.w):
+            if abs(lum(img.px(x, y)) - fill_l) >= 2.0:
+                if start is None:
+                    start = x
+                run += 1
+                if run > longest:
+                    longest = run
+                    x0 = start
+                    x1 = x
+            else:
+                start = None
+                run = 0
+        if longest > img.w * 0.4 and (best is None or longest > best[3]):
+            best = (y, img.px((x0 + x1) // 2, y), x0, longest, x1)
+    if not best:
+        return None
+    y, col, x0, cnt, x1 = best
+    return {'y': y, 'colour': col, 'x0': x0, 'x1': x1}
+
+
+def bar_top(img):
+    """Where the bottom bar starts: walk up the left margin until the colour changes."""
+    x = int(img.w * 0.06)
+    ref = img.px(x, img.h - 6)
+    for y in range(img.h - 8, int(img.h * 0.55), -1):
+        if dist(img.px(x, y), ref) > 6:
+            return y + 1
+    return None
+
+
+def audit():
+    if len(sys.argv) < 6 or sys.argv[1] != 'audit':
+        raise SystemExit(__doc__)
+    png, xml, density = sys.argv[2], sys.argv[3], float(sys.argv[4])
+    label = sys.argv[5]
+    scale = density / 160.0
+    img = Img(png)
+    root, ns = nodes(xml)
+    rm = root.get('bounds') or '[0,0][1080,1920]'
+    try:
+        a, b = rm.split('][')
+        sw = int(b.strip(']').split(',')[0]) or img.w
+        sh = int(b.strip(']').split(',')[1]) or img.h
+    except Exception:
+        sw, sh = img.w, img.h
+    sx, sy = img.w / float(sw), img.h / float(sh)
+    print('-- [%s] picture %dx%d, screen %dx%d, density %g = %.3f px per dp'
+          % (label, img.w, img.h, sw, sh, density, scale))
+
+    # S2.1 surface colour: the top of the screen and just above the bar
+    bt = bar_top(img)
+    top = img.px(int(img.w * 0.06), int(img.h * 0.06))
+    above_bar = img.px(int(img.w * 0.06), (bt - 14) if bt else int(img.h * 0.86))
+    print('-- [%s] S2.1 surface: top %s, just above the bar %s' % (label, hexc(top), hexc(above_bar)))
+
+    # S5.1 the gradient, sampled at four heights down the left margin
+    g = []
+    for frac in (0.08, 0.30, 0.60, 0.90):
+        g.append(hexc(img.px(int(img.w * 0.06), int(img.h * frac))))
+    print('-- [%s] S5.1 gradient at 8/30/60/90%% of the height: %s' % (label, ', '.join(g)))
+
+    # S5.2 glow: the top centre against the two top corners
+    yg = int(img.h * 0.055)
+    lc = lum(img.px(int(img.w * 0.03), yg))
+    cc = lum(img.px(img.w // 2, yg))
+    rc = lum(img.px(int(img.w * 0.97), yg))
+    print('-- [%s] S5.2 glow: top centre %.1f vs corners %.1f / %.1f (centre minus corner %.1f)'
+          % (label, cc, lc, rc, cc - (lc + rc) / 2.0))
+
+    # S2.5 the bar fill
+    if bt:
+        print('-- [%s] S2.5 bar fill %s, bar top y=%d, bar height %d px = %.1f dp'
+              % (label, hexc(img.px(img.w // 2, min(img.h - 4, bt + 8))), bt, img.h - bt, (img.h - bt) / scale))
+    else:
+        print('-- [%s] S2.5 bar fill NOT MEASURED: no bottom bar edge was found' % label)
+
+    rows = rows_from(ns, sw)
+    if rows:
+        r0 = rows[0]
+        hpx = sorted(n['h'] for n in rows)[len(rows) // 2]
+        print('-- [%s] S4.2/S4.3 rows found: %d, row height %d px = %.1f dp' % (label, len(rows), hpx, hpx / scale))
+
+        # S8.4 the hairline under a row: exact bounds from the dump when it carries a divider,
+        # and the pixel scan only when it does not
+        divs = [n for n in ns if n['h'] <= 4 and n['w'] >= 0.4 * sw and not n['text']]
+        divs = [n for n in divs if r0['b'] - 3 <= n['t'] <= r0['b'] + 8]
+        if divs:
+            d = sorted(divs, key=lambda n: abs(n['t'] - r0['b']))[0]
+            ins_l = d['l'] / sx
+            ins_r = (sw - d['r']) / sx
+            print('-- [%s] S8.4 hairline from the dump: x %d..%d px (inset left %.1f px = %.1f dp, right %.1f px = %.1f dp), height %d px'
+                  % (label, d['l'], d['r'], ins_l, ins_l / scale, ins_r, ins_r / scale, d['h']))
+            print('-- [%s] S2.4 hairline colour %s (sampled at y=%d)'
+                  % (label, hexc(img.px(int(((d['l'] + d['r']) / 2.0) * sx), int(d['t'] * sy))), d['t']))
+        else:
+            hl = hairline_in(img, r0, (sx, sy))
+            if hl:
+                ins_l = hl['x0'] / sx
+                ins_r = (sw - hl['x1']) / sx
+                print('-- [%s] S8.4 hairline from the pixels: x %d..%d px (inset left %.1f px = %.1f dp, right %.1f px = %.1f dp)'
+                      % (label, hl['x0'], hl['x1'], ins_l, ins_l / scale, ins_r, ins_r / scale))
+                print('-- [%s] S2.4 hairline colour %s' % (label, hexc(hl['colour'])))
+            else:
+                print('-- [%s] S8.4 hairline NOT MEASURED: the dump carries no divider node under row 1 and no rule is visible in the picture' % label)
+
+        # S5.3 the grain on a 40x20dp patch of flat surface: the flattest window in the row that clears the text
+        pw = int(40 * scale)
+        ph = int(20 * scale)
+        spans = sorted((n['l'], n['r']) for n in ns
+                       if n['text'] and not (n['b'] < r0['t'] or n['t'] > r0['b']))
+        y0 = int((r0['t'] + (r0['h'] - ph / sy) / 2.0) * sy)
+        best = None
+        step = max(1, int(8 * scale))
+        x = r0['l'] + 2
+        while x + pw / sx <= r0['r']:
+            if not any(not (b2 < x or a > x + pw / sx) for a, b2 in spans):
+                x0 = int(x * sx)
+                sd, mo, pct = patch_stats(img, x0, y0, x0 + pw, y0 + ph)
+                if sd is not None and (best is None or sd < best[1]):
+                    best = (x0, sd, mo, pct)
+            x += step
+        if best is None:
+            print('-- [%s] S5.3 grain NOT MEASURED: no 40dp window in row 1 is free of text' % label)
+        elif best[1] > 8.0:
+            print('-- [%s] S5.3 grain NOT MEASURED: every 40dp window in row 1 has something drawn in it (the flattest reads stdev %.1f at x %d), so there is no flat surface to sample' % (label, best[1], best[0]))
+        else:
+            x0, sd, mo, pct = best
+            print('-- [%s] S5.3 grain on a %dx%d px (%dx%d dp) patch at x %d (the flattest window in row 1): stdev %.2f, mode %d, pixels four or more levels above the mode %.1f%%'
+                  % (label, pw, ph, 40, 20, x0, sd, mo, pct))
+
+        # S3.5 the row title as the dump describes it, every attribute it carries
+        for n in ns:
+            if n['text'] and r0['t'] - 6 <= n['t'] and n['b'] <= r0['b'] + 6:
+                raw = ''
+                for k, v in n.get('attrs', {}).items():
+                    if 'size' in k.lower() or 'font' in k.lower():
+                        raw += ' %s=%s' % (k, v)
+                print('-- [%s] S3.5 row title «%s» line box %d px = %.1f dp; textSize in the dump: %s'
+                      % (label, n['text'][:26], n['h'], n['h'] / scale, raw.strip() or 'not carried by the dump'))
+                break
+
+    # S11 the bar: height, fill, the labels on it, and the selected pill
+    if bt:
+        labels = [n for n in ns if n['text'] and n['t'] >= bt]
+        labels.sort(key=lambda n: n['l'])
+        for n in labels:
+            print('-- [%s] S11 bar label «%s» at x %d..%d, y %d..%d (%.1f dp tall)'
+                  % (label, n['text'][:20], n['l'], n['r'], n['t'], n['b'], n['h'] / scale))
+        # the selected pill: the clickable node on the bar whose own fill is not the bar fill
+        barfill = img.px(img.w // 2, min(img.h - 4, bt + 8))
+        picked = None
+        for n in ns:
+            if not n['clickable'] or n['t'] < bt or n['h'] < 20:
+                continue
+            c = img.px(int(((n['l'] + n['r']) / 2.0) * sx), int((n['t'] + 6) * sy))
+            if dist(c, barfill) > 3:
+                picked = n
+                break
+        if picked:
+            rr, why = radius_of(img, picked, (sx, sy))
+            print('-- [%s] S11 selected item on the bar: box %d x %d px = %.1f x %.1f dp, fill %s, radius %s'
+                  % (label, picked['w'], picked['h'], picked['w'] / scale, picked['h'] / scale,
+                     hexc(img.px(int(((picked['l'] + picked['r']) / 2.0) * sx), int((picked['t'] + 6) * sy))),
+                     ('%.1f dp' % (rr / scale)) if rr else 'NOT MEASURED (%s)' % why))
+        else:
+            print('-- [%s] S11 selected item on the bar NOT MEASURED: no clickable node on the bar carries a fill of its own' % label)
+
+    # S2.3 the gold: the colour most of the strongly warm pixels actually are
+    freq = {}
+    for y in range(0, img.h, 2):
+        for x in range(0, img.w, 2):
+            c = img.px(x, y)
+            if c[0] > 90 and c[0] - c[2] > 40:
+                k = (c[0] // 8 * 8, c[1] // 8 * 8, c[2] // 8 * 8)
+                freq[k] = freq.get(k, 0) + 1
+    if freq:
+        k = max(freq.items(), key=lambda kv: kv[1])[0]
+        print('-- [%s] S2.3 gold %s (the dominant warm colour over %d sampled pixels)' % (label, hexc(k), sum(freq.values())))
+    else:
+        print('-- [%s] S2.3 gold NOT MEASURED: no warm pixel found' % label)
+
+
+if len(sys.argv) > 1 and sys.argv[1] == 'audit':
+    audit()
+else:
+    main()
