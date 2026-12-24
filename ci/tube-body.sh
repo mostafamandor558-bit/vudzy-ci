@@ -43,7 +43,7 @@ for n in root.iter('node'):
     d = (n.get('content-desc') or '')[:24]
     if not t and not d: continue
     items.append('%s|%s|%s' % (t, d, n.get('bounds', '')))
-print(' ;; '.join(items[:60]))
+print(' ;; '.join(items[:120]))
 PYN
 }
 
@@ -213,6 +213,9 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
   sleep 5
   capture tb-04-browser
   echo "-- the browser before the link: $(tb_texts tb-04-browser)"
+  # the runner pulls 62 MB in about two seconds, so the kill would always land after completion:
+  # the emulator's own link is throttled to hsdpa (3.6 Mbps) so the transfer is still in flight.
+  echo "-- throttling the emulator link: $(adb emu network speed hsdpa 2>&1 | tr -d '\r' | head -2 | tr '\n' ' ')"
   tb_go "$TB_URL" || { echo "-- FAIL tube: no address field, so the download was never started"; FAILED_STEPS=$((FAILED_STEPS + 1)); return 1; }
   sleep 6
   capture tb-05-sheet
@@ -273,7 +276,7 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
   fi
   # let it finish, then hash it: a resumed file that is not byte-identical to the source is a worse
   # outcome than a restart, so the sha256 is the assert that matters most.
-  for i in $(seq 1 24); do
+  for i in $(seq 1 40); do
     size=$(tb_partial | cut -f1); path=$(tb_partial | cut -f2)
     if [ "${size:-0}" -ge "$TB_SIZE" ] 2>/dev/null; then break; fi
     sleep 5
