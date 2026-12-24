@@ -15,6 +15,7 @@ tv_contract() { # $1 = label: the TEXTURE contract checks for that screen
  xml="${OUT:-/tmp/ci}/ui/$l.xml"
  [ -s "$shot" ] && [ -s "$xml" ] || { echo "-- [$l] contract NOT MEASURED: no picture or no dump"; return 1; }
  python3 ci/px.py contract "$shot" "$xml" "${DEN:-420}" "$l" || echo "-- [$l] contract NOT MEASURED: the measurement itself failed"
+ python3 ci/px.py audit "$shot" "$xml" "${DEN:-420}" "$l" || echo "-- [$l] audit NOT MEASURED: the measurement itself failed"
 }
 
 tv_tap_any() { # $1... = patterns to try in order; the first that finds something gets tapped
@@ -25,10 +26,10 @@ tv_tap_any() { # $1... = patterns to try in order; the first that finds somethin
  return 1
 }
 
-tv_first_card() { # tap the first clickable node below y=$1 that carries a text, and say which it was
- local below=${1:-0} hit
+tv_first_card() { # tap the first clickable node below y=$1 inside the height band $2..$3, and say which it was
+ local below=${1:-0} minh=${2:-200} maxh=${3:-100000} hit
  tx_dump __find >/dev/null 2>&1 || true
- hit=$(python3 - "${OUT:-/tmp/ci}/ui/__find.xml" "$below" <<'PYV'
+ hit=$(python3 - "${OUT:-/tmp/ci}/ui/__find.xml" "$below" "$minh" "$maxh" <<'PYV'
 import sys, re, xml.etree.ElementTree as ET
 raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
 i = raw.find('<?xml')
@@ -39,7 +40,8 @@ try:
     root = ET.fromstring(raw)
 except Exception:
     raise SystemExit(0)
-below = int(sys.argv[2])
+below = int(sys.argv[2]); minh = int(sys.argv[3]); maxh = int(sys.argv[4])
+CHIPS = {'الكل', 'أفلام', 'مسلسلات', 'أشخاص', 'قنوات', 'الكل ', 'مباريات'}
 best = None
 for n in root.iter('node'):
     if n.get('clickable') != 'true':
@@ -48,10 +50,10 @@ for n in root.iter('node'):
     if not m:
         continue
     l, t, r, b = [int(v) for v in m.groups()]
-    if t < below or b - t < 40:
+    if t < below or not (minh <= b - t <= maxh):
         continue
     texts = [(c.get('text') or '').strip() for c in n.iter('node') if (c.get('text') or '').strip()]
-    if not texts:
+    if not texts or texts[0] in CHIPS:
         continue
     if best is None or t < best[1]:
         best = ((l + r) // 2, t, (b + t) // 2, texts[0][:30])
@@ -135,13 +137,13 @@ run_tv90() {
   tx_shot tv-search
   tx_nodes tv-search || true
   tv_contract tv-search
-  tv_first_card 200 || echo '-- NOT MEASURED: no result card appeared for the typed query'
+  tv_first_card 430 200 || echo '-- NOT MEASURED: no result card appeared for the typed query'
   sleep 9
   tx_shot tv-parts
   tx_nodes tv-parts || true
   tv_contract tv-parts
   echo '-- 3: the parts screen, both action buttons at rest, then one of them active'
-  tv_first_card 900 >/dev/null 2>&1 || true
+  tv_first_card 900 40 220 >/dev/null 2>&1 || true
   sleep 4
   tx_shot tv-parts-active
   tx_nodes tv-parts-active || true
