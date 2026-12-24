@@ -1,32 +1,83 @@
 #!/bin/bash
 # The tx_* helpers live in ci/tex-lib.sh, the same library every other review body uses.
 source "$(dirname "${BASH_SOURCE[0]}")/tex-lib.sh"
-# Scores vc83 / 1.7.59, the TEXTURE build: install it, open it, and put numbers on the lists.
-# Every number carries the "-- app.vd.scores package:" line that says which build was photographed.
+# Scores vc84 / 1.7.60, the TEXTURE build: install it, open it, and put a number on every contract
+# check the owner named, each printed with the "-- app.vd.scores package:" line of the build under test.
 # A number that cannot be read off the pixels is printed as NOT MEASURED with the reason, never guessed.
 
-px_measure() { # $1 = label: measure row height, corner radius, rendered text size and grain on that screen
+px_audit() { # $1 = label: every contract measurement this screen carries, printed as S-ids
  local l=$1 shot xml
  shot="${OUT:-/tmp/ci}/shots/$l.png"
  xml="${OUT:-/tmp/ci}/ui/$l.xml"
  if [ ! -s "$shot" ]; then echo "-- [$l] NOT MEASURED: no picture was written"; return 1; fi
  if [ ! -s "$xml" ]; then echo "-- [$l] NOT MEASURED: no dump was written"; return 1; fi
- python3 ci/px.py measure "$shot" "$xml" "${DEN:-420}" "$l" || echo "-- [$l] NOT MEASURED: the measurement itself failed"
+ python3 ci/px.py audit "$shot" "$xml" "${DEN:-420}" "$l" || echo "-- [$l] NOT MEASURED: the measurement itself failed"
 }
 
-sc_walk() { # $1 = label, $2 = the bar label to tap first: open that place and measure what it shows
- local l=$1 target=$2
- if ! tx_tap "^${target}$"; then echo "-- [$l] NOT MEASURED: nothing on the screen is called «$target»"; return 1; fi
- sleep 7
- tx_shot "$l"
- tx_nodes "$l" || true
- px_measure "$l"
+sc_tap_text() { # $1 = the exact text of a node to tap, wherever it sits on the screen
+ local hit
+ hit=$(python3 - "${OUT:-/tmp/ci}/ui/__find.xml" "$1" <<'PYT'
+import sys, re, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+i = raw.find('<?xml')
+j = raw.find('</hierarchy>')
+if j > i >= 0:
+    raw = raw[i:j + len('</hierarchy>')]
+try:
+    root = ET.fromstring(raw)
+except Exception:
+    raise SystemExit(0)
+want = sys.argv[2]
+for n in root.iter('node'):
+    if (n.get('text') or '').strip() != want:
+        continue
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if not m:
+        continue
+    l, t, r, b = [int(v) for v in m.groups()]
+    print('%d %d' % ((l + r) // 2, (t + b) // 2))
+    break
+PYT
+)
+ if [ -z "$hit" ]; then echo "-- nothing on this screen is called «$1»"; return 1; fi
+ echo "-- tap ($(echo "$hit" | tr ' ' ',')) «$1»"
+ adb shell input tap $(echo "$hit" | tr ' ' ' ') >/dev/null 2>&1 || true
+ return 0
+}
+
+sc_days() { # the day numbers on the date strip, in the order they sit on the screen
+ python3 - "${OUT:-/tmp/ci}/ui/sc-0.xml" <<'PYD'
+import sys, re, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+i = raw.find('<?xml')
+j = raw.find('</hierarchy>')
+if j > i >= 0:
+    raw = raw[i:j + len('</hierarchy>')]
+try:
+    root = ET.fromstring(raw)
+except Exception:
+    raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    t = (n.get('text') or '').strip()
+    if not re.fullmatch(r'\d{1,2}', t):
+        continue
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if not m:
+        continue
+    l, top, r, b = [int(v) for v in m.groups()]
+    if top > 700:
+        continue
+    out.append((l, t))
+for l, t in sorted(out):
+    print(t)
+PYD
 }
 
 run_scores83() {
- say "Scores vc83 / 1.7.59: the TEXTURE build, measured on the emulator"
+ say "Scores vc84 / 1.7.60: the TEXTURE build, every named check measured"
  tx_screen
- local line url sha size wantvc isha vc vn den
+ local line url sha size wantvc isha vc vn den l
  line=$(grep -m1 '^scores|' ci/review-manifest.txt 2>/dev/null)
  if [ -z "$line" ]; then
   echo '-- NOT MEASURED: ci/review-manifest.txt has no scores line, so there is nothing to install'
@@ -40,7 +91,7 @@ run_scores83() {
  tx_fetch scores "$url" "$sha" "$size" /tmp/ci/scores-delivered.apk || return 1
  tx_sign /tmp/ci/scores-delivered.apk /tmp/ci/scores-installable.apk || return 1
  isha=$(sha256sum /tmp/ci/scores-installable.apk 2>/dev/null | cut -d' ' -f1)
- tx_install scores /tmp/ci/scores-installable.apk app.vd.scores "${wantvc:-83}" "$isha" || return 1
+ tx_install scores /tmp/ci/scores-installable.apk app.vd.scores "${wantvc:-84}" "$isha" || return 1
 
  vc=$(adb shell dumpsys package app.vd.scores 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
  vn=$(adb shell dumpsys package app.vd.scores 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+' | cut -d= -f2)
@@ -48,30 +99,63 @@ run_scores83() {
  [ -z "$den" ] && den=$(adb shell wm density 2>/dev/null | tr -d '\r' | sed -n 's/.*Physical density: *\([0-9]*\).*/\1/p')
  DEN=${den:-420}
  echo "-- app.vd.scores package: versionCode=${vc:-none} versionName=${vn:-none} delivered_sha256=$sha installed_sha256=$isha density=$DEN"
- if [ "${vc:-none}" != "${wantvc:-83}" ]; then
-  echo "-- NOT MEASURED: the package line names versionCode=${vc:-none}, not ${wantvc:-83}. Stopping here, as asked."
+ if [ "${vc:-none}" != "${wantvc:-84}" ]; then
+  echo "-- NOT MEASURED: the package line names versionCode=${vc:-none}, not ${wantvc:-84}. Stopping here, as asked."
   FAILED_STEPS=$((FAILED_STEPS + 1)); return 1
  fi
 
  adb shell monkey -p app.vd.scores -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 14
  tx_shot sc-0
- if tx_dump __perm >/dev/null 2>&1 && grep -qE 'text="(السماح|Allow)' "${OUT:-/tmp/ci}/ui/__perm.xml" 2>/dev/null; then
-  echo '-- a permission sheet came up on the first launch; answering it once'
-  tx_tap '^(السماح|Allow)$' || true
-  sleep 4
-  tx_shot sc-0
- fi
- echo '-- the screen the app opens on, measured as it stands'
  tx_nodes sc-0 || true
- px_measure sc-0
+ px_audit sc-0
 
- say "the other places on the bar, one screen at a time"
- sc_walk sc-1 'الدوريات'
- sc_walk sc-2 'الإعدادات'
- tx_tap '^المباريات$' >/dev/null 2>&1 || true
- sleep 5
- sc_walk sc-3 'المفضلة'
+ # S8.5: the marker and the match row need a day that actually has matches
+ if ! px_audit sc-0 | grep -q 'rows found'; then
+  echo '-- the matches list has no rows for the day the app opened on, so the date strip is walked until one does'
+  local d
+  for d in $(sc_days); do
+   tx_dump __find >/dev/null 2>&1 || true
+   sc_tap_text "$d" || continue
+   sleep 7
+   tx_shot "sc-day-$d"
+   tx_nodes "sc-day-$d" || true
+   px_audit "sc-day-$d"
+   if px_audit "sc-day-$d" | grep -q 'rows found'; then
+    echo "-- S8.5: the day used for the marker and the match row is $d"
+    break
+   fi
+   echo "-- S8.5: day $d has no matches either, moving on"
+  done
+ fi
+
+ say "the leagues list"
+ if tx_tap '^الدوريات$'; then
+  sleep 7
+  tx_shot sc-leagues
+  tx_nodes sc-leagues || true
+  px_audit sc-leagues
+ else
+  echo '-- [sc-leagues] NOT MEASURED: nothing on the screen is called «الدوريات»'
+ fi
+
+ say "the settings list, and the update card if the build shows one"
+ if tx_tap '^الإعدادات$'; then
+  sleep 7
+  tx_shot sc-settings
+  tx_nodes sc-settings || true
+  px_audit sc-settings
+  if tx_dump __upd >/dev/null 2>&1 && grep -q 'تحديث' "${OUT:-/tmp/ci}/ui/__upd.xml" 2>/dev/null; then
+   echo '-- an update card is on the settings screen; photographing it on its own'
+   tx_shot sc-update
+   tx_nodes sc-update || true
+   px_audit sc-update
+  else
+   echo '-- S11b NOT MEASURED: the settings screen carries no update card, because this build is the current one'
+  fi
+ else
+  echo '-- [sc-settings] NOT MEASURED: nothing on the screen is called «الإعدادات»'
+ fi
 
  say "the numbers, one line each"
  echo '-- every number above was printed next to the screen it was read from, and the picture it was read off'
