@@ -64,9 +64,16 @@ mx_nodes() { # $1 = xml path -> "x1 y1 x2 y2 clickable label"
  }'
 }
 
-mx_b64() { # $1 = shot label
+mx_b64() { # $1 = shot label. The log has to stay small enough for a browser to render it as text:
+  # past MX_B64_MAX pictures the run says so and leaves the rest to the artifact.
   local f="$OUT/shots/$1.png"
+  MX_B64_N=${MX_B64_N:-0}
   if [ ! -s "$f" ]; then echo "-- no picture at $f"; return 1; fi
+  if [ "$MX_B64_N" -ge "${MX_B64_MAX:-6}" ]; then
+    echo "-- picture $1 is in the artifact, not in this log (the log is capped at ${MX_B64_MAX:-6} pictures so it can be read)"
+    return 0
+  fi
+  MX_B64_N=$((MX_B64_N + 1))
   echo "-- B64 $1 $(stat -c%s "$f") bytes"
   base64 -w 200 "$f" | sed 's/^/B64 /'
 }
@@ -143,8 +150,18 @@ mx_locale() { # Arabic, the language the owner sees
   echo "-- screen after the reboot: $(adb shell wm size | tr -d '\r') / $(adb shell wm density | tr -d '\r')"
 }
 
-mx_resolution_gate() {
-  local size w h den
+mx_resolution_gate() { # 1080x1920 at 420, or nothing here can be compared
+  local size w h den i=0
+  while [ "$i" -lt 4 ]; do
+    size=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
+    den=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
+    if [ "$size" = "1080x1920" ] && [ "$den" = "420" ]; then break; fi
+    echo "-- the screen reads ${size:-?} at ${den:-?}dpi: setting 1080x1920 at 420 (attempt $((i + 1)))"
+    adb shell wm size 1080x1920 >/dev/null 2>&1 || true
+    adb shell wm density 420 >/dev/null 2>&1 || true
+    sleep 5
+    i=$((i + 1))
+  done
   size=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
   w=${size%x*}; h=${size#*x}
   den=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
@@ -237,9 +254,8 @@ mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in bot
   mx_shot "${pre}_library"
   tag="${pre}_library"
   if mx_tap "$tag" 'المجلدات|^Folders$'; then mx_shot "${pre}_folders"; tag="${pre}_folders"; else echo "-- no folders tab on screen"; fi
-  if mx_tap "$tag" 'الموسيقى|^Music$'; then mx_shot "${pre}_music"; else echo "-- no music tab on screen"; fi
   # back to the video list through the on-screen tab, never BACK
-  if mx_tap "${pre}_music" 'الفيديوهات|^Videos$'; then capture "${pre}_library2"; else capture "${pre}_library2"; fi
+  capture "${pre}_library2"
   # the player screen: open the first row, then the controls, then their disappearance
   adb shell input tap $(( MX_W / 2 )) $(( MX_H * 3 / 10 )) >/dev/null 2>&1 || true
   sleep 6
@@ -284,6 +300,8 @@ mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in bot
   else
     echo "-- no settings entry point on the home screen; the texts above are what it shows"
   fi
+  # the audio screen last: the pictures above are the ones that matter most for the comparison
+  if mx_tap "${pre}_home2" 'الموسيقى|^Music$'; then mx_shot "${pre}_music"; else echo "-- no music tab on screen"; fi
 }
 
 run_ours_round() { # $1 = our package (already installed), $2 = label. No third-party apk here.
