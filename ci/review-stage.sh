@@ -287,9 +287,9 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  echo "-- [$label] first screen nodes: $(rv_nodes)"
  echo "-- [$label] first screen crashes: $(rv_crashes "$pkg")"
  case "$label" in
- mx*)
-   source ci/mx-body.sh || { echo "-- [$label] ci/mx-body.sh is missing, so the MX comparison cannot run"; FAILED_STEPS=$((FAILED_STEPS + 1)); }
-   run_mx_round "$pkg" "$label"
+ ours*)
+   source ci/mx-body.sh || { echo "-- [$label] ci/mx-body.sh is missing, so the ours round cannot run"; FAILED_STEPS=$((FAILED_STEPS + 1)); }
+   run_ours_round "$pkg" "$label"
    adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
    echo "-- [$label] app force-stopped"
    return 0 ;;
