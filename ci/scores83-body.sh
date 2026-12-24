@@ -116,6 +116,38 @@ if not hits:
 PYC
 }
 
+sc_last_row() { # $1 = dump label, $2 = the bar top in px: is the last row of the list fully above the bar
+ python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" "$1" <<'PYL'
+import sys, re, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+i = raw.find('<?xml')
+j = raw.find('</hierarchy>')
+if j > i >= 0:
+    raw = raw[i:j + len('</hierarchy>')]
+try:
+    root = ET.fromstring(raw)
+except Exception:
+    raise SystemExit(0)
+bartop = int(sys.argv[2])
+label = sys.argv[3]
+rows = []
+for n in root.iter('node'):
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if not m:
+        continue
+    l, t, r, b = [int(v) for v in m.groups()]
+    if b - t < 60 or (r - l) < 0.55 * 1080:
+        continue
+    rows.append((b, t, (n.get('text') or '').strip()))
+if not rows:
+    print('-- [%s] S11.10 NOT MEASURED: no row on the screen to compare with the bar' % label)
+else:
+    b, t, txt = max(rows)
+    print('-- [%s] S11.10 the lowest row ends at y=%d, the bar starts at y=%d, so %d px = %.1f dp of clear space %s'
+          % (label, b, bartop, bartop - b, (bartop - b) / 2.625, 'below it (the row is fully visible)' if b <= bartop else '(THE ROW IS UNDER THE BAR)'))
+PYL
+}
+
 run_scores83() {
  say "Scores vc84 / 1.7.60: the TEXTURE build, every named check measured"
  tx_screen
@@ -179,6 +211,15 @@ run_scores83() {
   sc_clickables sc-leagues
   px_audit sc-leagues
   px_contract sc-leagues
+  echo '-- S11.10/S11.6: scrolling the leagues list to its end to see the last row against the bar'
+  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
+  sleep 2
+  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
+  sleep 2
+  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
+  sleep 4
+  tx_shot sc-leagues-end
+  sc_last_row sc-leagues-end 1710
  else
   echo '-- [sc-leagues] NOT MEASURED: nothing on the screen is called «الدوريات»'
  fi
