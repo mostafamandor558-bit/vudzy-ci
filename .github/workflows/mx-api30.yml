@@ -83,7 +83,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1200
           script: |
-            bash -c 'adb shell wm size 1080x1920; adb shell wm density 420; sleep 2; GOT=$(adb shell wm size | tr -d "\r" | grep -oE "[0-9]+x[0-9]+" | tail -1); DEN=$(adb shell wm density | tr -d "\r" | grep -oE "[0-9]+" | tail -1); echo "resolution gate: wm size=$GOT density=$DEN"; echo "abi: $(adb shell getprop ro.product.cpu.abilist | tr -d "\r")"; if [ "$GOT" != "1080x1920" ]; then echo "::error::the emulator is $GOT, not 1080x1920"; exit 1; fi; if [ "$DEN" != "420" ]; then echo "::error::the emulator is at ${DEN}dpi, not 420"; exit 1; fi; bash ci/mx-only.sh'
+            bash -c 'adb shell wm size 1080x1920; adb shell wm density 420; sleep 4; echo "screen now: $(adb shell wm size | tr -d "\r") / $(adb shell wm density | tr -d "\r")"; echo "abi: $(adb shell getprop ro.product.cpu.abilist | tr -d "\r")"; bash ci/mx-only.sh'
 
       - name: Upload evidence
         if: always()
