@@ -97,13 +97,27 @@ run_tv90() {
 
  adb shell monkey -p com.vudzy.tv -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 16
+ # a fresh install raises the background-run sheet over the app; clear it before any capture
+ for i in 1 2 3; do
+  tx_dump __perm || break
+  if grep -qE '^[^|]*\|.*\| (C|-) *$' /dev/null 2>/dev/null; then :; fi
+  if tx_nodes __perm 2>/dev/null | grep -qE '\| (Allow|السماح)$|\| (Allow|السماح) *\|'; then
+   echo '-- a system sheet is over the app: dismissing it with its own Allow button'
+   tv_tap_any '^Allow$|^السماح$' || true
+   sleep 6
+  else
+   break
+  fi
+ done
  tx_shot tv-home-cold
  tx_nodes tv-home-cold || true
  echo '-- the home screen before anything has been opened: the hero is GONE here by design, so this is not a hero verdict'
  tv_contract tv-home-cold
 
  say "1: search a title, open it, come back, and photograph the home screen the hero actually lives on"
- if tv_tap_any '^بحث$|^ابحث$|^Search$|بحث'; then
+ echo '-- every clickable node on home, so the next run knows this build'"'"'s own labels:'
+ tx_nodes tv-home-cold 2>/dev/null | grep ' C$' | head -14 || true
+ if tv_tap_any '^بحث$|^ابحث$|^Search$|بحث|search'; then
   sleep 4
   adb shell input text "friends" >/dev/null 2>&1 || true
   sleep 6
