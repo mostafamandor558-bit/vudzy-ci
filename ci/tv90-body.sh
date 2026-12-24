@@ -146,7 +146,7 @@ run_tv90() {
   tx_nodes tv-search || true
   echo '-- the search screen is judged by its rows only: if its surface is not the dark one, the dark-surface checks do not apply to it'
   tv_contract tv-search
-  tv_first_card 430 40 400 || echo '-- NOT MEASURED: no result card appeared for the typed query'
+  tv_first_card 340 40 400 || echo '-- NOT MEASURED: no result card appeared for the typed query'
   sleep 9
   tx_shot tv-parts
   tx_nodes tv-parts || true
