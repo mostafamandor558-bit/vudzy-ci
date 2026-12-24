@@ -31,6 +31,13 @@ tb_texts() { # $1 = dump label
   grep -o 'text="[^"]*"' "$OUT/ui/$1.xml" 2>/dev/null | sed 's/^text="//; s/"$//' | grep -v '^$' | sort -u | tr '\n' '|' | head -c 1500
 }
 
+tb_b64() { # $1 = label: print the screenshot into the log so the picture survives the artifact zip
+  local f="$OUT/shots/$1.png"
+  if [ ! -s "$f" ]; then echo "-- no picture at $f"; return 1; fi
+  echo "-- B64 $1 $(stat -c%s "$f") bytes"
+  base64 -w 200 "$f" | sed 's/^/B64 /'
+}
+
 tb_nodes() { # $1 = dump label: text|desc|bounds for every labelled node, so an icon control is findable
   python3 - "$1" "$OUT" <<'PYN'
 import sys, xml.etree.ElementTree as ET
@@ -346,6 +353,7 @@ PYGEAR
   tap_any_text "التحميلات" "Downloads" >/dev/null 2>&1 || true
   sleep 4
   capture tb-09-downloads
+  tb_b64 tb-09-downloads
   echo "-- the downloads screen: $(tb_texts tb-09-downloads)"
   echo "-- the download rows: $(tb_rowbounds tb-09-downloads 'buck|Buck|mp4|MB|م.ب' | tr '\n' ' ; ')"
   local xy
@@ -378,6 +386,7 @@ PYTAP
     adb shell input tap $xy >/dev/null 2>&1 || true
     sleep 8
     capture tb-10-opened
+    tb_b64 tb-10-opened
     echo "-- after tapping the download, the foreground window: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
     echo "-- after tapping the download, the texts: $(tb_texts tb-10-opened)"
     echo "-- after tapping the download, the surfaces: $(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -icE 'videosaver|vd.player|VideoView|SurfaceView') surface-ish window(s)"
