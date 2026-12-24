@@ -186,10 +186,48 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
 
   # ---------------- A. the settings engine row ----------------
   say "tube A: Settings -> Download settings -> the engine row"
-  { tap_any_text "الإعدادات" "Settings" >/dev/null 2>&1 || tb_tap_desc "إعدادات" || tb_tap_desc "Settings" || tb_tap_desc "gear"; } || true
+  # The settings gear carries no text and no contentDescription at all (the builder confirmed it in the
+  # code: an icon in the home header, top right, next to the «Vudzy Tube» title), so it is tapped by its
+  # place in the tree: the right-most ImageView in the header band.
+  local gxy
+  dump_fresh tb-home2 >/dev/null 2>&1 || true
+  gxy=$(python3 - "$OUT" <<'PYGEAR'
+import re, sys, xml.etree.ElementTree as ET
+out = sys.argv[1]
+try: root = ET.parse('%s/ui/tb-home2.xml' % out).getroot()
+except Exception: raise SystemExit(1)
+best = None
+for n in root.iter('node'):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m: continue
+    x1, y1, x2, y2 = map(int, m.groups())
+    if y2 > 260: continue                      # the header band only
+    if n.get('class') != 'android.widget.ImageView' and 'ImageView' not in (n.get('class') or ''): continue
+    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+    if best is None or cx > best[0]: best = (cx, cy)
+if best is None: raise SystemExit(1)
+print(best[0], best[1])
+PYGEAR
+)
+  if [ -z "${gxy:-}" ]; then
+    echo "-- NOT MEASURED: the settings gear is not in the dump at all (no ImageView in the header band), which is itself an accessibility finding"
+  else
+    echo "-- tapping the settings gear at $gxy (an icon with no label, found by its place in the header)"
+    adb shell input tap $gxy >/dev/null 2>&1 || true
+    sleep 4
+  fi
   sleep 4
   capture tb-02-settings
   echo "-- the settings list: $(tb_texts tb-02-settings)"
+  tap_any_text "إعدادات التحميل" "Download settings" >/dev/null 2>&1 || true
+  sleep 3
+  capture tb-03b-dlsettings
+  echo "-- the download settings page: $(tb_texts tb-03b-dlsettings)"
+  if tb_texts tb-03b-dlsettings | grep -qE 'حد السرعة|تضمين|تخطي|Engine|محرك'; then
+    echo "-- ASSERT the download settings page shows its options: PASS (the rows are above)"
+  else
+    echo "-- ASSERT the download settings page shows its options: NOT MEASURED (the page did not open)"
+  fi
   if tb_texts tb-02-settings | grep -qE 'اقتراحات رائجة|Dailymotion|إضافة موقع'; then
     echo "-- NOT MEASURED: Settings was never opened (the screen is still the home grid of sites), so the engine row was not looked at"
   fi
@@ -300,6 +338,54 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
     echo "-- ASSERT the resumed file is byte-identical to the source: NOT MEASURED (no finished mp4 on the device)"
   fi
   echo "-- logcat at the end: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aiE "range|resume|206 |content-length|download" | grep -av vudzyua | tail -20 | tr '\n' '|' | head -c 1800)"
+  # ---- C. the owner's own complaint: a finished download with no way to open it ----
+  say "tube C: open the finished download from the downloads screen, and say where it opened"
+  tap_any_text "التحميلات" "Downloads" >/dev/null 2>&1 || true
+  sleep 4
+  capture tb-09-downloads
+  echo "-- the downloads screen: $(tb_texts tb-09-downloads)"
+  echo "-- the download rows: $(tb_rowbounds tb-09-downloads 'buck|Buck|mp4|MB|م.ب' | tr '\n' ' ; ')"
+  local xy
+  xy=$(python3 - "$OUT" <<'PYTAP'
+import re, sys, xml.etree.ElementTree as ET
+out = sys.argv[1]
+try: root = ET.parse('%s/ui/tb-09-downloads.xml' % out).getroot()
+except Exception: raise SystemExit(1)
+parent = {c: p for p in root.iter('node') for c in p}
+def centre(n):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m: return None
+    x1, y1, x2, y2 = map(int, m.groups()); return ((x1+x2)//2, (y1+y2)//2)
+for n in root.iter('node'):
+    t = ((n.get('text') or '') + ' ' + (n.get('content-desc') or ''))
+    if 'buck' not in t.lower() and '.mp4' not in t.lower(): continue
+    cur, target = n, n
+    while cur is not None:
+        if cur.get('clickable') == 'true': target = cur; break
+        cur = parent.get(cur)
+    pt = centre(target) or centre(n)
+    if pt: print(pt[0], pt[1]); raise SystemExit(0)
+raise SystemExit(1)
+PYTAP
+)
+  if [ -z "${xy:-}" ]; then
+    echo "-- NOT MEASURED: no download row for the finished file on the downloads screen, so nothing was opened"
+  else
+    echo "-- tapping the finished download at $xy"
+    adb shell input tap $xy >/dev/null 2>&1 || true
+    sleep 8
+    capture tb-10-opened
+    echo "-- after tapping the download, the foreground window: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
+    echo "-- after tapping the download, the texts: $(tb_texts tb-10-opened)"
+    echo "-- after tapping the download, the surfaces: $(adb shell dumpsys SurfaceFlinger --list 2>/dev/null | tr -d '\r' | grep -icE 'videosaver|vd.player|VideoView|SurfaceView') surface-ish window(s)"
+    case "$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')" in
+      *"$pkg"*) echo "-- ASSERT the finished file opened: it opened inside Vudzy Tube" ;;
+      *"app.vd.player"*) echo "-- ASSERT the finished file opened: it opened in Vudzy Player" ;;
+      *"") echo "-- ASSERT the finished file opened: NOT MEASURED (no foreground window could be read)" ;;
+      *) echo "-- ASSERT the finished file opened: it opened in another app ($(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}'))" ;;
+    esac
+    echo "-- crashes after the tap: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|AndroidRuntime.*$pkg" | tail -6 | tr '\n' '|' | head -c 600)"
+  fi
   echo "-- crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|AndroidRuntime.*$pkg" | tail -8 | tr '\n' '|' | head -c 800)"
   return 0
 }
