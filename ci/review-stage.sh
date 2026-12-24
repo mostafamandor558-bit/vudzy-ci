@@ -131,6 +131,32 @@ print("-- fetch: token route ok, %d bytes" % os.path.getsize(dest))
 PYFETCH
 }
 
+rv_signature() { # $1 apk, $2 label, $3 versionCode: an unsigned apk can never install, so it stops the run
+ local apk=$1 label=$2 wantvc=${3:-}
+ python3 - "$apk" "$label" "$wantvc" <<'PYSIG'
+import sys, zipfile
+apk, label, wantvc = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
+try:
+    z = zipfile.ZipFile(apk)
+except Exception as e:
+    print("-- SIGNATURE GATE [%s]: cannot open the apk (%s)" % (label, e)); raise SystemExit(2)
+names = z.namelist()
+v1 = [n for n in names if n.startswith("META-INF/") and n.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))]
+try:
+    with open(apk, "rb") as f:
+        f.seek(0, 2); size = f.tell(); f.seek(max(0, size - (1 << 20)))
+        tail = f.read()
+except Exception:
+    tail = b""
+v2 = b"APK Sig Block 42" in tail
+print("-- SIGNATURE GATE [%s vc%s]: v1 entries=%s v2/v3 block=%s" % (label, wantvc or "?", v1 if v1 else "none", "yes" if v2 else "no"))
+if not v1 and not v2:
+    print("-- SIGNATURE GATE [%s vc%s]: UNSIGNED — no v1 META-INF signature and no v2/v3 block, so adb can never install this file. Stopping before any install attempt." % (label, wantvc or "?"))
+    raise SystemExit(1)
+print("-- SIGNATURE GATE [%s vc%s]: signed" % (label, wantvc or "?"))
+PYSIG
+}
+
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
  local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
  local apk="/tmp/ci/rv-$label.apk" got sz pkg before after vn vc devsha pick lab cx cy t1 t2 fgnow pick0 lab0 x0 y0
@@ -146,6 +172,12 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  return 1
  fi
  echo "-- [$label] the file matches the manifest: $sha"
+ # signature first: an unsigned apk fails every install attempt with the same parse error, so retrying
+ # it three times burns the run and teaches nothing. Stop here and name the app and the version.
+ if ! rv_signature "$apk" "$label" "${wantvc:-}"; then
+ echo "-- [$label] NOT MEASURED: the file is unsigned, so nothing can be installed and nothing was measured"
+ return 1
+ fi
  adb logcat -b all -c >/dev/null 2>&1 || true
  # an earlier pass leaves a signed build of the same app on the image, and an unsigned build cannot
  # replace it: the install fails on a signature mismatch that says nothing about the build under test.
