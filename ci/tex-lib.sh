@@ -130,7 +130,16 @@ tx_nodes() { # $1 = dump label: every labelled node with bounds in px and height
 import sys, re, xml.etree.ElementTree as ET
 D = float(sys.argv[2])
 try:
-    root = ET.parse(sys.argv[1]).getroot()
+    # the dump arrives as one long line, sometimes with a second copy after the tree; cut it to
+    # exactly one document before parsing, or every label search silently matches nothing
+    raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+    i = raw.find('<?xml')
+    if i < 0:
+        i = raw.find('<hierarchy')
+    j = raw.find('</hierarchy>')
+    if j > i >= 0:
+        raw = raw[i:j + len('</hierarchy>')]
+    root = ET.fromstring(raw)
 except Exception as e:
     print('   dump unreadable: %s' % e); raise SystemExit(0)
 rows = []
@@ -156,7 +165,16 @@ tx_find() { # $1 = regex -> "x|y|label" of the LOWEST clickable match, else noth
 import sys, re, xml.etree.ElementTree as ET
 pat = re.compile(sys.argv[2], re.I)
 try:
-    root = ET.parse(sys.argv[1]).getroot()
+    # the dump arrives as one long line, sometimes with a second copy after the tree; cut it to
+    # exactly one document before parsing, or every label search silently matches nothing
+    raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+    i = raw.find('<?xml')
+    if i < 0:
+        i = raw.find('<hierarchy')
+    j = raw.find('</hierarchy>')
+    if j > i >= 0:
+        raw = raw[i:j + len('</hierarchy>')]
+    root = ET.fromstring(raw)
 except Exception:
     raise SystemExit(0)
 c = []
@@ -203,7 +221,16 @@ tx_bottom() { # $1 = dump label: the nodes in the bottom 260px, which is where a
 import sys, re, xml.etree.ElementTree as ET
 D = float(sys.argv[2])
 try:
-    root = ET.parse(sys.argv[1]).getroot()
+    # the dump arrives as one long line, sometimes with a second copy after the tree; cut it to
+    # exactly one document before parsing, or every label search silently matches nothing
+    raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+    i = raw.find('<?xml')
+    if i < 0:
+        i = raw.find('<hierarchy')
+    j = raw.find('</hierarchy>')
+    if j > i >= 0:
+        raw = raw[i:j + len('</hierarchy>')]
+    root = ET.fromstring(raw)
 except Exception:
     print('   dump unreadable'); raise SystemExit(0)
 out = []
@@ -240,7 +267,16 @@ tx_bar() { # $1 = dump label, $2... = the nav labels to find: where each label s
 import sys, re, xml.etree.ElementTree as ET
 D = float(sys.argv[2]); want = tuple(sys.argv[3:])
 try:
-    root = ET.parse(sys.argv[1]).getroot()
+    # the dump arrives as one long line, sometimes with a second copy after the tree; cut it to
+    # exactly one document before parsing, or every label search silently matches nothing
+    raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+    i = raw.find('<?xml')
+    if i < 0:
+        i = raw.find('<hierarchy')
+    j = raw.find('</hierarchy>')
+    if j > i >= 0:
+        raw = raw[i:j + len('</hierarchy>')]
+    root = ET.fromstring(raw)
 except Exception:
     print('   dump unreadable: %s' % sys.argv[1]); raise SystemExit(0)
 parent = {c: p for p in root.iter('node') for c in p}
