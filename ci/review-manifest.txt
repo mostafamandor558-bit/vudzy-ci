@@ -1,1 +1,1 @@
-scores|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/scores-vc84/scores-vc84-1.7.60-unsigned.apk|ded3433ffc9fcae04b27aa995c9c0a4c49a84207042029284e01b4135a2ad2f4|1699478|84
+scores|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/scores-vc85/scores-vc85-1.7.61-unsigned.apk|cb54ba73801199e1cad8f0b89dc4eef39515a2edf3fcaaf4679d068b62c0f0e2|1699338|85
