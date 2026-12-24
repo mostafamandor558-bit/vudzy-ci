@@ -632,9 +632,11 @@ def contract():
     # the bar's slots are whatever the app puts there: read them from the dump, do not assume labels
     # the Scores bar names its three slots; another app may not, so fall back to the bar's own
     # geometry (three clickable thirds) and take whatever text sits inside each one.
-    slots = [n for n in ns if n['text'] in ('المباريات', 'الدوريات', 'الإعدادات') and n['t'] >= (bt or 0)]
+    # the bar top is found from the pixels, so it can sit a pixel or two below the slot nodes themselves
+    named = [n for n in ns if n['text'] in ('المباريات', 'الدوريات', 'الإعدادات') and n['t'] >= (bt or 0) - 8]
+    slots = named if len(named) == 3 else []
     for n in ([] if slots else ns):
-        if not n['clickable'] or n['t'] < (bt or 0) or n['h'] < 20:
+        if not n['clickable'] or n['t'] < (bt or 0) - 8 or n['h'] < 20:
             continue
         if abs(n['w'] - sw / 3.0) <= 6:
             label = n['text'] or next((c['text'] for c in ns
@@ -665,30 +667,36 @@ def contract():
             print('-- S11.3 NOT MEASURED: the bar carries no fill colour')
         else:
             fillc = max(freq.items(), key=lambda kv: kv[1])[0]
-            rows = {}
-            for y in range(bt, img.h):
-                xs = [x for x in range(img.w) if dist(img.px(x, y), fillc) <= 4]
-                if xs:
-                    rows[y] = (len(xs), min(xs), max(xs))
-            if not rows:
-                print('-- S11.3 NOT MEASURED: no pill-shaped block of %s was found in the bar' % hexc(fillc))
-            else:
-                mx = max(v[0] for v in rows.values())
-                core = [y for y, v in rows.items() if v[0] >= 0.3 * mx]
-                y0, y1 = min(core), max(core)
-                x0 = min(rows[y][1] for y in core)
-                x1 = max(rows[y][2] for y in core)
-                w, h = (x1 - x0) / scale, (y1 - y0) / scale
-                print('-- S11.3 pill fill %s, solid box x %d..%d y %d..%d = %.1f x %.1f dp; with a 2px antialiased edge %.1f x %.1f dp (expected 64 x 32 +-2)'
-                      % (hexc(fillc), x0, x1, y0, y1, w, h, (x1 - x0 + 4) / scale, (y1 - y0 + 4) / scale))
-                verdict(abs(w - 64) <= 2, 'S11.3 pill width')
-                verdict(abs(h - 32) <= 2, 'S11.3 pill height')
-                yprobe = y0 + int(1 * scale)
-                row = [x for x in range(img.w) if dist(img.px(x, yprobe), fillc) <= 4]
-                if row:
-                    wid = (max(row) - min(row)) / scale
-                    print('-- S11.3 at 1dp below the pill top the filled width is %.1f dp against the full %.1f dp' % (wid, w))
-                    verdict(w - wid >= 9, 'S11.3 corner reads as a 16dp radius by the width test')
+            # a neutral grey is label ink or a divider, never the gold-tinted pill fill; judging it
+            # as a pill turns a bar with no selection into a bogus width verdict
+            if max(fillc) - min(fillc) <= 6 and lum(fillc) > 40:
+                print('-- S11.3 NOT MEASURED: the modal colour in the bar band is the neutral grey %s, which is label ink, so this screen paints no pill' % hexc(fillc))
+                fillc = None
+            if fillc is not None:
+                rows = {}
+                for y in range(bt, img.h):
+                    xs = [x for x in range(img.w) if dist(img.px(x, y), fillc) <= 4]
+                    if xs:
+                        rows[y] = (len(xs), min(xs), max(xs))
+                if not rows:
+                    print('-- S11.3 NOT MEASURED: no pill-shaped block of %s was found in the bar' % hexc(fillc))
+                else:
+                    mx = max(v[0] for v in rows.values())
+                    core = [y for y, v in rows.items() if v[0] >= 0.3 * mx]
+                    y0, y1 = min(core), max(core)
+                    x0 = min(rows[y][1] for y in core)
+                    x1 = max(rows[y][2] for y in core)
+                    w, h = (x1 - x0) / scale, (y1 - y0) / scale
+                    print('-- S11.3 pill fill %s, solid box x %d..%d y %d..%d = %.1f x %.1f dp; with a 2px antialiased edge %.1f x %.1f dp (expected 64 x 32 +-2)'
+                          % (hexc(fillc), x0, x1, y0, y1, w, h, (x1 - x0 + 4) / scale, (y1 - y0 + 4) / scale))
+                    verdict(abs(w - 64) <= 2, 'S11.3 pill width')
+                    verdict(abs(h - 32) <= 2, 'S11.3 pill height')
+                    yprobe = y0 + int(1 * scale)
+                    row = [x for x in range(img.w) if dist(img.px(x, yprobe), fillc) <= 4]
+                    if row:
+                        wid = (max(row) - min(row)) / scale
+                        print('-- S11.3 at 1dp below the pill top the filled width is %.1f dp against the full %.1f dp' % (wid, w))
+                        verdict(w - wid >= 9, 'S11.3 corner reads as a 16dp radius by the width test')
 
     # S11.4 icon and label geometry
     if bt:
