@@ -25,10 +25,36 @@ tx_sign() { # $1 = the file as delivered, $2 = where the installable copy goes
 }
 
 tx_fetch() { # $1 = label, $2 = url, $3 = sha256 of the file as delivered, $4 = size, $5 = dest
- local label=$1 url=$2 sha=$3 size=$4 out=$5
+ local label=$1 url=$2 sha=$3 size=$4 out=$5 tag name id
  echo "APK: $url"
- curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 900 -o "$out" "$url" \
- || { echo "-- FAIL[$label]: the APK could not be downloaded"; return 1; }
+ rm -f "$out"
+ if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 900 -o "$out" "$url" 2>/tmp/ci/fetch.err; then
+ echo "-- the plain fetch did not work: [$(tr -d '\r' < /tmp/ci/fetch.err 2>/dev/null | tail -2)]"
+ tag=$(printf '%s' "$url" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p')
+ name=$(basename "$url")
+ if [ -n "${VUDZY_RW_TOKEN:-}" ] && [ -n "$tag" ]; then
+ echo "-- this is an unseen build, so it comes from the private repo: tag=$tag file=$name"
+ GH_TOKEN="$VUDZY_RW_TOKEN" gh release download "$tag" --repo mostafamandor558-bit/vudzy-updates \
+ --pattern "$name" --output "$out" --clobber 2>&1 | tail -3 || true
+ fi
+ if [ ! -s "$out" ] && [ -n "${VUDZY_RW_TOKEN:-}" ] && [ -n "$tag" ]; then
+ echo "-- gh did not get it either; asking the release API for the asset"
+ id=$(curl -s -H "Authorization: Bearer $VUDZY_RW_TOKEN" \
+ "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/releases/tags/$tag" \
+ | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(0)
+print(next((a["id"] for a in d.get("assets", []) if a["name"] == sys.argv[1]), ""))' "$name")
+ echo "-- the asset id the API returned: [${id:-none}]"
+ if [ -n "$id" ]; then
+ curl -fsSL -H "Authorization: Bearer $VUDZY_RW_TOKEN" -H 'Accept: application/octet-stream' \
+ --max-time 900 -o "$out" "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/releases/assets/$id" || true
+ fi
+ fi
+ fi
+ if [ ! -s "$out" ]; then echo "-- FAIL[$label]: the APK could not be downloaded from anywhere"; return 1; fi
  echo "-- download: $(stat -c %s "$out") bytes sha256=$(sha256sum "$out" | cut -d' ' -f1) (expected $size / $sha)"
  if [ "$(stat -c %s "$out")" != "$size" ] || [ "$(sha256sum "$out" | cut -d' ' -f1)" != "$sha" ]; then
  echo "-- BUILD MISMATCH[$label]: the file is not the build the manifest names"; return 1
