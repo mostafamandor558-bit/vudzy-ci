@@ -75,12 +75,22 @@ au_burst() { # $1 = label prefix, $2 = how many: shots as fast as the framebuffe
 }
 
 au_shape() { # $1 = dev: slow what comes IN, because a download arrives, it does not leave
- adb shell "tc qdisc del dev $1 ingress" >/dev/null 2>&1 || true
- adb shell "tc qdisc del dev $1 root" >/dev/null 2>&1 || true
- echo "-- ingress qdisc on $1: [$(adb shell "tc qdisc add dev $1 handle ffff: ingress" 2>&1 | tr -d '\r' | tail -1)]"
- echo "-- police on $1: [$(adb shell "tc filter add dev $1 parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate 512kbit burst 32k drop flowid :1" 2>&1 | tr -d '\r' | tail -1)]"
- echo "-- tc show on $1: [$(adb shell "tc -s qdisc show dev $1" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
- echo "-- tc filter on $1: [$(adb shell "tc -s filter show dev $1 parent ffff:" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
+ local d=$1 out f v
+ adb shell "tc qdisc del dev $d ingress" >/dev/null 2>&1 || true
+ adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true
+ echo "-- ingress qdisc on $d: [$(adb shell "tc qdisc add dev $d handle ffff: ingress" 2>&1 | tr -d '\r' | tail -1)]"
+ for v in 1 2 3 4; do
+ case $v in
+ 1) out=$(adb shell "tc filter add dev $d parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate 512kbit burst 32k drop" 2>&1 | tr -d '\r' | tail -1) ;;
+ 2) out=$(adb shell "tc filter add dev $d parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate 512kbit burst 32k conform-exceed drop" 2>&1 | tr -d '\r' | tail -1) ;;
+ 3) out=$(adb shell "tc filter add dev $d parent ffff: protocol ip prio 1 u32 match u32 0 0 action police rate 512kbit burst 32k drop" 2>&1 | tr -d '\r' | tail -1) ;;
+ 4) out=$(adb shell "tc filter add dev $d parent ffff: protocol ip prio 1 u32 match u32 0 0 police rate 512kbit burst 32kb drop" 2>&1 | tr -d '\r' | tail -1) ;;
+ esac
+ f=$(adb shell "tc filter show dev $d parent ffff:" 2>/dev/null | tr -d '\r \n')
+ echo "-- police try $v on $d: [$out] filter_chars=${#f}"
+ if [ ${#f} -gt 0 ]; then echo "-- police landed on $d on try $v"; SHAPED=1; break; fi
+ done
+ echo "-- tc filter on $d: [$(adb shell "tc -s filter show dev $d parent ffff:" 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 300)]"
 }
 
 au_burst_fast() { # $1 = label prefix, $2 = how many: captured on the device, pulled, then printed
@@ -155,8 +165,10 @@ PYZ
  echo "-- the links that are up: [$(adb shell 'ip -o link show up' 2>&1 | tr -d '\r' | sed -E 's/^[0-9]+: ([^:@]+).*/\1/' | tr '\n' ' ' | head -c 160)]"
  echo "-- the routes the emulator holds: [$(adb shell 'ip route show table all' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 320)]"
  echo "-- the rules: [$(adb shell 'ip rule' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 200)]"
+ SHAPED=0
  au_shape eth0
  au_shape wlan0
+ if [ "${SHAPED:-0}" != 1 ]; then echo '-- FAIL: no ingress police filter landed on either interface, so the download would not be slowed'; return 1; fi
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 10
  echo '-- answering the system prompt at its known position, with no dump in the way'
@@ -172,6 +184,8 @@ PYZ
  adb shell input tap 540 1467 >/dev/null 2>&1 || true
  au_burst_fast dl 40
  for d in eth0 wlan0; do adb shell "tc qdisc del dev $d ingress" >/dev/null 2>&1 || true; adb shell "tc qdisc del dev $d root" >/dev/null 2>&1 || true; done
+ echo "-- the police counters after the transfer on eth0: [$(adb shell 'tc -s filter show dev eth0 parent ffff:' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 240)]"
+ echo "-- the police counters after the transfer on wlan0: [$(adb shell 'tc -s filter show dev wlan0 parent ffff:' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 240)]"
  echo "-- tc remove on eth0: [$(adb shell 'tc qdisc show dev eth0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
  echo "-- tc remove on wlan0: [$(adb shell 'tc qdisc show dev wlan0' 2>&1 | tr -d '\r' | tr '\n' '|' | head -c 120)]"
  echo "-- network back: [$(adb emu network speed full 2>&1 | tr -d '\r' | tail -1)] [$(adb emu network delay none 2>&1 | tr -d '\r' | tail -1)]"
