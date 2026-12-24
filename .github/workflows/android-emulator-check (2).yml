@@ -1,0 +1,121 @@
+name: android-emulator-check
+
+# Harness only: no app source, no signing material, no secrets in the tree. Every APK this job
+# installs is named in ci/review-manifest.txt. A build that has not shipped yet lives in the private
+# vudzy-updates repo and is pulled with the VUDZY_RW_TOKEN secret, which can read that repo only.
+
+on:
+  push:
+    paths:
+      - 'ci/**'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: mode from ci/mode.txt unless set here
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulator-review
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Free disk space (fixed paths of unused preinstalled toolchains)
+        run: |
+          set -euo pipefail
+          echo "before:"; df -h /
+          for p in /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk; do
+            [ -d "$p" ] && sudo rm -rf --one-file-system "$p" && echo "removed $p"
+          done
+          echo "after:"; df -h /
+
+      - name: Cache the AVD
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-33-x86_64-review
+
+      - name: Create the AVD snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+          disable-animations: false
+          emulator-boot-timeout: 900
+          script: echo "AVD snapshot created"
+
+      - name: Run the emulator probe
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          MODE_INPUT: ${{ inputs.mode }}
+          VUDZY_RW_TOKEN: ${{ secrets.VUDZY_RW_TOKEN }}
+          GH_TOKEN: ${{ secrets.VUDZY_RW_TOKEN }}
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: |
+            bash ci/emulator-probe.sh
+
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-evidence
+          path: |
+            /tmp/ci/shots
+            /tmp/ci/ui
+            /tmp/ci/logcat-br*.txt
+          retention-days: 1
+          if-no-files-found: warn
+
+      - name: Summary
+        if: always()
+        env:
+          MODE_INPUT: ${{ inputs.mode }}
+        run: |
+          mode="${MODE_INPUT:-}"
+          if [ -z "$mode" ]; then
+            mode="$(tr -d '[:space:]' < ci/mode.txt 2>/dev/null || printf quick)"
+          fi
+          if [[ ! "$mode" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            mode="invalid input (redacted)"
+          fi
+          {
+            echo "### Emulator probe"
+            echo "- mode: $mode"
+            echo "### Crash signatures"
+            echo '```'
+            grep -nE "FATAL EXCEPTION|SIGSEGV|SIGABRT|signal [0-9]+|UnsatisfiedLinkError|tombstone" \
+              /tmp/ci/logcat*.txt 2>/dev/null | head -60 || echo "none found"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
