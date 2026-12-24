@@ -510,8 +510,184 @@ def audit():
     else:
         print('-- [%s] S2.3 gold NOT MEASURED: no warm pixel found' % label)
 
+def near(hexval, target, tol):
+    try:
+        a = [int(hexval[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(target[i:i + 2], 16) for i in (1, 3, 5)]
+    except Exception:
+        return False, 0
+    d = max(abs(a[i] - b[i]) for i in range(3))
+    return d <= tol, d
 
-if len(sys.argv) > 1 and sys.argv[1] == 'audit':
+
+def verdict(ok, text):
+    print('   %s %s' % ('PASS' if ok else 'FAIL', text))
+
+
+def contract():
+    png, xml, density, label = sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
+    scale = density / 160.0
+    img = Img(png)
+    root, ns = nodes(xml)
+    try:
+        rm = root.get('bounds')
+        a, b = rm.split('][')
+        sw = int(b.strip(']').split(',')[0]) or img.w
+        sh = int(b.strip(']').split(',')[1]) or img.h
+    except Exception:
+        sw, sh = img.w, img.h
+    sx, sy = img.w / float(sw), img.h / float(sh)
+    X8 = int(8 * scale * sx)          # the page margin the contract samples in
+    print('== contract [%s] picture %dx%d, screen %dx%d, 1dp = %.3f px, margin x = %d px' % (label, img.w, img.h, sw, sh, scale, X8))
+
+    bt = bar_top(img)
+    bar_h = (img.h - bt) if bt else None
+
+    # S2.1 surface
+    ca = hexc(img.px(X8, int(img.h * 0.08)))
+    cb = hexc(img.px(X8, int(img.h * 0.90)))
+    la = [int(ca[1:3], 16), int(ca[3:5], 16), int(ca[5:7], 16)]
+    lo = [0x0E, 0x0C, 0x08]
+    hi = [0x13, 0x0F, 0x0A]
+    inband = all(lo[i] - 2 <= la[i] <= hi[i] + 2 for i in range(3))
+    print('-- S2.1 surface: A %s at x8dp y8%%, B %s at x8dp y90%%' % (ca, cb))
+    verdict(inband, 'S2.1 A inside #0E0C08..#130F0A (band widened by 4 levels for the glow)')
+    verdict(near(cb, '#060503', 3)[0], 'S2.1 B is #060503 +-3 (off by %d)' % near(cb, '#060503', 3)[1])
+
+    # S5.1 gradient: four samples, luminance must fall, the last within +-3 of #060503
+    pts = [img.px(X8, int(img.h * f)) for f in (0.08, 0.30, 0.60, 0.90)]
+    lums = [lum(p) for p in pts]
+    print('-- S5.1 gradient at 8/30/60/90%%: %s (luminance %.1f, %.1f, %.1f, %.1f)'
+          % (', '.join(hexc(p) for p in pts), *lums))
+    verdict(all(lums[i] > lums[i + 1] for i in range(3)), 'S5.1 luminance falls strictly top to bottom')
+    verdict(near(hexc(pts[3]), '#060503', 3)[0], 'S5.1 the 90%% sample is #060503 +-3')
+
+    # S5.2 glow: top centre at y=30dp against both top corners at x=8dp and width-8dp
+    yg = int(30 * scale * sy)
+
+    def grey_mean(cx, cy, half=2):
+        vals = [lum(img.px(x, y)) for y in range(max(0, cy - half), min(img.h, cy + half + 1))
+                for x in range(max(0, cx - half), min(img.w, cx + half + 1))]
+        return sum(vals) / len(vals) if vals else 0.0
+
+    cc = grey_mean(img.w // 2, yg)
+    cl = grey_mean(X8, yg)
+    cr = grey_mean(img.w - X8, yg)
+    brighter = max(cl, cr)
+    print('-- S5.2 glow: centre %.2f, corners %.2f / %.2f, centre minus brighter corner %+.2f'
+          % (cc, cl, cr, cc - brighter))
+    verdict(0.6 <= cc - brighter <= 3.0, 'S5.2 glow in +0.6..+3.0')
+
+    # S2.5 bar fill, in a slot that is not selected: the left third
+    if bt:
+        cf = hexc(img.px(int(img.w * 0.12), min(img.h - 2, bt + int(60 * scale * sy))))
+        print('-- S2.5 bar fill %s at x 12%%, y bar top + 60dp' % cf)
+        verdict(near(cf, '#060503', 3)[0], 'S2.5 bar fill is #060503 +-3')
+    else:
+        print('-- S2.5 NOT MEASURED: no bar edge found')
+
+    # S11.1 bar geometry: the top hairline, the fill, the height
+    if bt:
+        print('-- S11.1 bar height %d px = %.1f dp (expected 80.0 +-1)' % (bar_h, bar_h / scale))
+        verdict(abs(bar_h / scale - 80.0) <= 1.0, 'S11.1 bar height')
+        # the bar's own top hairline: the brightest row in the 6px above the bar
+        best = None
+        for y in range(max(0, bt - 6), bt + 2):
+            vals = [lum(img.px(x, y)) for x in range(X8, img.w - X8, 4)]
+            m = sum(vals) / len(vals)
+            if best is None or m > best[1]:
+                best = (y, m, hexc(img.px(img.w // 2, y)))
+        print('-- S11.1 bar top rule at y=%d, colour %s' % (best[0], best[2]))
+        verdict(near(best[2], '#3A3020', 6)[0], 'S11.1 bar top rule is #3A3020 +-6')
+
+    # S11.2 the slots
+    slots = [n for n in ns if n['text'] in ('المباريات', 'الدوريات', 'الإعدادات') and n['t'] >= (bt or 0)]
+    print('-- S11.2 slots found: %d (%s)' % (len(slots), ', '.join('«%s» %dpx' % (n['text'], n['w']) for n in slots)))
+    verdict(len(slots) == 3, 'S11.2 exactly three slots')
+    for n in slots:
+        verdict(abs(n['w'] / scale - sw / 3.0 / scale) <= 1.0, 'S11.2 «%s» width %.1f dp against %.1f dp' % (n['text'], n['w'] / scale, sw / 3.0 / scale))
+
+    # S11.3 the pill: the region of the selected slot coloured #29210F +-4
+    if bt:
+        pts = [(x, y) for y in range(bt, img.h) for x in range(0, img.w, 2)
+               if near(hexc(img.px(x, y)), '#29210F', 4)[0]]
+        if pts:
+            x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+            y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+            w, h = (x1 - x0) / scale, (y1 - y0) / scale
+            print('-- S11.3 pill box %d..%d x %d..%d px = %.1f x %.1f dp (expected 64 x 32 +-2)' % (x0, x1, y0, y1, w, h))
+            verdict(abs(w - 64) <= 2, 'S11.3 pill width')
+            verdict(abs(h - 32) <= 2, 'S11.3 pill height')
+            # the radius signature: one dp below the top edge the filled width is at least 9dp narrower
+            yprobe = y0 + int(1 * scale)
+            row = [x for x in range(0, img.w) if near(hexc(img.px(x, yprobe)), '#29210F', 4)[0]]
+            if row:
+                wid = (max(row) - min(row)) / scale
+                print('-- S11.3 at 1dp below the pill top the filled width is %.1f dp against the full %.1f dp' % (wid, w))
+                verdict(w - wid >= 9, 'S11.3 corner reads as a 16dp radius by the width test')
+            else:
+                print('-- S11.3 NOT MEASURED: no pill pixels one dp below the top edge')
+            rr, why = radius_of(img, {'l': x0, 't': y0, 'r': x1, 'b': y1}, 1.0, 1.0)
+            print('-- S11.3 the pill radius measured directly: %s' % (('%.1f dp' % (rr / scale)) if rr else 'NOT MEASURED (%s)' % why))
+        else:
+            print('-- S11.3 NOT MEASURED: no region coloured #29210F +-4 in the bar')
+
+    # S11.4 icon and label geometry
+    if bt:
+        for n in slots:
+            ink = None
+            for cand in ns:
+                if cand['text'] == n['text'] and cand['t'] >= bt:
+                    ink = cand
+                    break
+            if not ink:
+                continue
+            centre_dp = ((ink['t'] + ink['b']) / 2.0 - (bt or 0)) / scale
+            barfill = img.px(int(img.w * 0.12), min(img.h - 2, bt + int(60 * scale)))
+            ih = ink_of(img, ink, sx, sy, barfill)
+            print('-- S11.4 «%s» label box y %d..%d, ink %s dp, centre %.1f dp below the bar top (ink band 9..14 dp, centre 52 +-2)'
+                  % (n['text'], ink['t'], ink['b'], ('%.1f' % (ih / scale)) if ih else 'NOT MEASURED', centre_dp))
+            break
+
+    # S11.5 the bar colours, from the label nodes themselves
+    for n in slots:
+        if n['t'] < (bt or 0):
+            continue
+        freq = {}
+        for y in range(n['t'], min(img.h, n['b'])):
+            for x in range(n['l'], min(img.w, n['r'])):
+                c = img.px(x, y)
+                if lum(c) > 70:
+                    freq[c] = freq.get(c, 0) + 1
+        if freq:
+            k = max(freq.items(), key=lambda kv: kv[1])[0]
+            col = hexc(k)
+            print('-- S11.5 «%s» label colour %s (the modal lit colour over %d pixels)' % (n['text'], col, sum(freq.values())))
+            okg, dg = near(col, '#D9AF4A', 6)
+            okc, dc = near(col, '#8C8C8C', 6)
+            if okg:
+                print('   PASS S11.5 «%s» reads as the selected colour #D9AF4A (off by %d)' % (n['text'], dg))
+            elif okc:
+                print('   PASS S11.5 «%s» reads as the unselected colour #8C8C8C (off by %d)' % (n['text'], dc))
+            else:
+                print('   FAIL S11.5 «%s» is neither #D9AF4A (off by %d) nor #8C8C8C (off by %d)' % (n['text'], dg, dc))
+    # S3.5 the row title ink, for the band and the scale test
+    rows = rows_from(ns, sw)
+    if rows:
+        r0 = rows[0]
+        fill = img.px(int((r0['l'] + 6) * sx), int((r0['t'] + r0['h'] / 2.0) * sy))
+        for n in ns:
+            if n['text'] and r0['t'] - 6 <= n['t'] and n['b'] <= r0['b'] + 6:
+                ih = ink_of(img, n, sx, sy, fill)
+                if ih:
+                    print('-- S3.5 row title «%s» ink %d px = %.1f dp (band at scale 1.0: 14..21 dp)'
+                          % (n['text'][:24], ih, ih / scale))
+                break
+
+
+if len(sys.argv) > 1 and sys.argv[1] == 'contract':
+    contract()
+elif len(sys.argv) > 1 and sys.argv[1] == 'audit':
     audit()
 else:
     main()
