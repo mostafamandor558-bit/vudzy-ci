@@ -256,7 +256,10 @@ PYGEAR
   echo "-- the browser before the link: $(tb_texts tb-04-browser)"
   # the runner pulls 62 MB in about two seconds, so the kill would always land after completion:
   # the emulator's own link is throttled to hsdpa (3.6 Mbps) so the transfer is still in flight.
-  echo "-- throttling the emulator link: $(adb emu network speed hsdpa 2>&1 | tr -d '\r' | head -2 | tr '\n' ' ')"
+  # The throttle made the download never start within the window, so the file that stage C needs to
+  # open was never there. The owner's complaint is about opening a FINISHED download, so the transfer
+  # runs at full speed and stage B stays NOT MEASURED.
+  echo "-- the link is left at full speed so the download finishes and can be opened: $(adb emu network speed full 2>&1 | tr -d '\r' | head -2 | tr '\n' ' ')"
   tb_go "$TB_URL" || { echo "-- FAIL tube: no address field, so the download was never started"; FAILED_STEPS=$((FAILED_STEPS + 1)); return 1; }
   sleep 6
   capture tb-05-sheet
