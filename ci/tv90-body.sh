@@ -174,20 +174,6 @@ run_tv90() {
   tx_nodes tv-parts-active || true
   tv_contract tv-parts-active
   tx_prefs after-open
-  # the hero only draws once something has actually been played, so try to play from here.
-  # Whatever appears is the result: an empty player is a finding, not a failed step.
-  echo '-- 3b: playing the first thing on this page, because the hero reads playback history'
-  if tv_tap_any '^تشغيل$|^play$|^▶|شاهد'; then
-   echo '-- tapped a play control'
-  else
-   tv_first_card 480 200 400 >/dev/null 2>&1 || true
-  fi
-  sleep 15
-  tx_shot tv-player
-  tx_nodes tv-player || true
-  echo '-- [tv-player] after the play tap the window on top is:'
-  adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus || true
-  tv_contract tv-player
   # a title opens two levels deep (search -> title), so one on-screen back only returns to search.
   # keep pressing it until HomeActivity is on top, and never press the BACK key.
   for i in 1 2 3 4; do
@@ -220,6 +206,24 @@ run_tv90() {
   echo '-- NOT MEASURED: no search entry was found on the home screen, so the hero cannot be produced'
  fi
 
+  echo '-- 6: back into a title, last, to see whether playback opens at all'
+  if tv_tap_any '^بحث$|^Search$'; then
+   sleep 4
+   adb shell input text "friends" >/dev/null 2>&1 || true
+   sleep 7
+   tv_first_card 340 40 400 >/dev/null 2>&1 || true
+   sleep 9
+   if tv_tap_any '^تشغيل$|^play$|^▶|شاهد'; then echo '-- tapped a play control on the title page'
+   else tv_first_card 480 200 400 >/dev/null 2>&1 || true; fi
+   sleep 15
+   tx_shot tv-player
+   tx_nodes tv-player || true
+   echo '-- [tv-player] after the play tap the window on top is:'
+   adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus || true
+   tv_contract tv-player
+  else
+   echo '-- NOT MEASURED: could not get back into search for the play attempt'
+  fi
  say "4: settings"
  if tv_tap_any '^الإعدادات$|^الاعدادات$|^Settings$'; then
   sleep 7
