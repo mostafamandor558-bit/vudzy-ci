@@ -377,16 +377,24 @@ def audit():
     print('-- [%s] S2.1 surface: top %s, just above the bar %s' % (label, hexc(top), hexc(above_bar)))
 
     # S5.1 the gradient, sampled at four heights down the left margin
+    def med_patch(cx, cy, half=10):
+        vals = []
+        for y in range(max(0, cy - half), min(img.h, cy + half)):
+            for x in range(max(0, cx - half), min(img.w, cx + half)):
+                vals.append(lum(img.px(x, y)))
+        vals.sort()
+        return vals[len(vals) // 2] if vals else 0.0
+
     g = []
     for frac in (0.08, 0.30, 0.60, 0.90):
-        g.append(hexc(img.px(int(img.w * 0.06), int(img.h * frac))))
+        g.append(hexc(img.px(int(img.w * 0.02), int(img.h * frac))))
     print('-- [%s] S5.1 gradient at 8/30/60/90%% of the height: %s' % (label, ', '.join(g)))
 
     # S5.2 glow: the top centre against the two top corners
-    yg = int(img.h * 0.055)
-    lc = lum(img.px(int(img.w * 0.03), yg))
-    cc = lum(img.px(img.w // 2, yg))
-    rc = lum(img.px(int(img.w * 0.97), yg))
+    yg = int(img.h * 0.075)
+    lc = med_patch(int(img.w * 0.03), yg)
+    cc = med_patch(img.w // 2, yg)
+    rc = med_patch(int(img.w * 0.97), yg)
     print('-- [%s] S5.2 glow: top centre %.1f vs corners %.1f / %.1f (centre minus corner %.1f)'
           % (label, cc, lc, rc, cc - (lc + rc) / 2.0))
 
@@ -426,30 +434,30 @@ def audit():
             else:
                 print('-- [%s] S8.4 hairline NOT MEASURED: the dump carries no divider node under row 1 and no rule is visible in the picture' % label)
 
-        # S5.3 the grain on a 40x20dp patch of flat surface: the flattest window in the row that clears the text
+        # S5.3 the grain: a 40x20dp patch of flat surface. The flattest window anywhere on the
+        # surface is the honest place to read it, because the grain covers the surface, not the row.
         pw = int(40 * scale)
         ph = int(20 * scale)
-        spans = sorted((n['l'], n['r']) for n in ns
-                       if n['text'] and not (n['b'] < r0['t'] or n['t'] > r0['b']))
-        y0 = int((r0['t'] + (r0['h'] - ph / sy) / 2.0) * sy)
+        top = int(img.h * 0.06)
+        bottom = (bt - int(8 * scale)) if bt else int(img.h * 0.85)
         best = None
-        step = max(1, int(8 * scale))
-        x = r0['l'] + 2
-        while x + pw / sx <= r0['r']:
-            if not any(not (b2 < x or a > x + pw / sx) for a, b2 in spans):
-                x0 = int(x * sx)
-                sd, mo, pct = patch_stats(img, x0, y0, x0 + pw, y0 + ph)
+        seen = 0
+        y = top
+        while y + ph <= bottom:
+            x = 0
+            while x + pw <= img.w:
+                sd, mo, pct = patch_stats(img, x, y, x + pw, y + ph)
+                seen += 1
                 if sd is not None and (best is None or sd < best[1]):
-                    best = (x0, sd, mo, pct)
-            x += step
+                    best = (x, sd, mo, pct, y)
+                x += int(20 * scale)
+            y += int(20 * scale)
         if best is None:
-            print('-- [%s] S5.3 grain NOT MEASURED: no 40dp window in row 1 is free of text' % label)
-        elif best[1] > 8.0:
-            print('-- [%s] S5.3 grain NOT MEASURED: every 40dp window in row 1 has something drawn in it (the flattest reads stdev %.1f at x %d), so there is no flat surface to sample' % (label, best[1], best[0]))
+            print('-- [%s] S5.3 grain NOT MEASURED: no patch of the surface could be read' % label)
         else:
-            x0, sd, mo, pct = best
-            print('-- [%s] S5.3 grain on a %dx%d px (%dx%d dp) patch at x %d (the flattest window in row 1): stdev %.2f, mode %d, pixels four or more levels above the mode %.1f%%'
-                  % (label, pw, ph, 40, 20, x0, sd, mo, pct))
+            x0, sd, mo, pct, y0 = best
+            print('-- [%s] S5.3 grain on the flattest %dx%d px (%dx%d dp) patch of surface, at x %d y %d, out of %d patches tried: stdev %.2f, mode %d, pixels four or more levels above the mode %.1f%%'
+                  % (label, pw, ph, 40, 20, x0, y0, seen, sd, mo, pct))
 
         # S3.5 the row title as the dump describes it, every attribute it carries
         for n in ns:
@@ -475,7 +483,7 @@ def audit():
         for n in ns:
             if not n['clickable'] or n['t'] < bt or n['h'] < 20:
                 continue
-            c = img.px(int(((n['l'] + n['r']) / 2.0) * sx), int((n['t'] + 6) * sy))
+            c = img.px(int(((n['l'] + n['r']) / 2.0) * sx), int((bt + 30) * sy))
             if dist(c, barfill) > 3:
                 picked = n
                 break
@@ -493,7 +501,7 @@ def audit():
     for y in range(0, img.h, 2):
         for x in range(0, img.w, 2):
             c = img.px(x, y)
-            if c[0] > 90 and c[0] - c[2] > 40:
+            if c[0] > 120 and c[0] - c[2] > 60 and c[1] > 0.55 * c[0]:
                 k = (c[0] // 8 * 8, c[1] // 8 * 8, c[2] // 8 * 8)
                 freq[k] = freq.get(k, 0) + 1
     if freq:
