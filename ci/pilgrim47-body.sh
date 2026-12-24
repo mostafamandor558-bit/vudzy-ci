@@ -1,105 +1,207 @@
 #!/usr/bin/env bash
-# al-Nour pilgrims vc47 / 2.25, x86_64, unsigned as delivered. Not a Vudzy app: it keeps the
-# business's dark green and gold, so nothing here is compared to the black ones.
+# al-Nour pilgrims vc47 / 2.25 over vc39 / 2.17, x86_64, both unsigned as delivered.
 #
-# 1 the surface on every main screen: the dark green gradient, the warm glow, the grain
-# 2 a pilgrim row: no card fill, one hairline under it inset 20dp, name 16 bold, meta 11, the
-#   remaining balance in gold at the leading edge with the paid amount under it
-# 3 the settings list: ten rows on the surface, no cards, no outlines, thin rules between them,
-#   the switches gold when on
-# 4 an empty state on any list that has one
-# 5 the paper strip on a pilgrim row, which should read as a 2dp gold bar
-# 6 first launch, and one record opened, so the database and its fields are shown to still be there
+# The migration is the point of this round, so it runs as a chain in one job:
+#  1 install vc39, let it create its database, photograph what it shows
+#  2 pull that database, print its schema, fill it with three pilgrims (names, phones, trips, paper
+#    payments and two date changes), then delete one pilgrim so its child rows are left pointing at
+#    a row that is gone, push it back, and photograph the app showing the records
+#  3 install vc47 OVER it without uninstalling, confirm the device reports vc47 and the data
+#    directory survived, then photograph the same screens and pull the database again
+#  4 compare the two databases row by row, and say plainly whether the upgraded one is still a
+#    SQLite file or is now encrypted and therefore not comparable by me
+#  5 the TEXTURE checks: the green surface, the row separators, the settings list
 #
-# The point of this build is the row separator: the contract's normal separator measures about 1:1
-# against this green, so the builder moved the hairlines to a lighter rule. The log prints where the
-# hairlines are and the pictures carry the colour; the contrast figure is measured afterwards from
-# the pixels, not guessed here.
+# No BACK key is ever pressed: the way out of a screen is to reopen the main activity. A still
+# cannot prove a motion timing and this file never pretends it can.
 
 source "$(dirname "${BASH_SOURCE[0]}")/tex-lib.sh"
 
+PL_OUT="${OUT:-/tmp/ci}/pilgrim"
+mkdir -p "$PL_OUT"
+
+pl_dbfile() { # $1 = package: the name of the database file inside the app's databases directory
+ adb shell "ls /data/data/$1/databases/ 2>/dev/null" | tr -d '\r' | grep -aE '\.db$' | head -1
+}
+
+pl_pull() { # $1 = package, $2 = db file name, $3 = destination on the runner
+ adb pull "/data/data/$1/databases/$2" "$3" >/dev/null 2>&1 && return 0
+ adb shell "run-as $1 cat databases/$2" > "$3" 2>/dev/null
+ [ -s "$3" ]
+}
+
+pl_push() { # $1 = package, $2 = db file name, $3 = the file to install
+ adb shell "rm -f /data/data/$1/databases/$2-wal /data/data/$1/databases/$2-shm" >/dev/null 2>&1 || true
+ adb push "$3" "/data/local/tmp/pl.db" >/dev/null 2>&1 || return 1
+ if adb shell "run-as $1 cp /data/local/tmp/pl.db databases/$2" >/dev/null 2>&1; then
+  echo '-- the database went back through run-as'
+  return 0
+ fi
+ adb shell "cp /data/local/tmp/pl.db /data/data/$1/databases/$2" >/dev/null 2>&1 || return 1
+ adb shell "chown \$(stat -c %u:%g /data/data/$1/databases) /data/data/$1/databases/$2" >/dev/null 2>&1 || true
+ echo '-- the database went back with root, and the owner was set to the app'
+ return 0
+}
+
+pl_head() { # $1 = file: what the file actually is, so an encrypted database is not called a database
+ python3 - "$1" <<'PYH'
+import sys
+p = sys.argv[1]
+try:
+    head = open(p, 'rb').read(16)
+except Exception as e:
+    print('   the file could not be read: %s' % e); raise SystemExit(0)
+print('   size=%d first16=%r sqlite=%s' % (len(open(p, 'rb').read()), head, head.startswith(b'SQLite format 3')))
+PYH
+}
+
+pl_install_over() { # $1 = apk, $2 = package, $3 = expected versionCode, $4 = sha of the installable copy
+ local apk=$1 pkg=$2 want=$3 sha=$4 before after vc devsha
+ before=$(adb shell "ls /data/data/$pkg/databases/ 2>/dev/null" | tr -d '\r' | tr '\n' ' ')
+ echo "-- the data directory before the upgrade: [$before]"
+ echo "-- install over, no uninstall: $(adb install -r "$apk" 2>&1 | tr -d '\r' | tr '\n' ' ')"
+ after=$(adb shell "ls /data/data/$pkg/databases/ 2>/dev/null" | tr -d '\r' | tr '\n' ' ')
+ echo "-- the data directory after the upgrade: [$after]"
+ vc=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+ devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" /tmp/ci/pl-dev.apk >/dev/null 2>&1 && sha256sum /tmp/ci/pl-dev.apk | cut -d' ' -f1; done)
+ echo "-- [pilgrim] BUILD UNDER TEST after the upgrade: $pkg versionCode=${vc:-none} apk_sha256=${devsha:-none} installed_copy_sha256=$sha expected_versionCode=$want"
+ [ "${vc:-}" = "$want" ] || { echo '-- BUILD MISMATCH: the device does not report the new versionCode, so this is not the upgrade under test'; return 1; }
+ [ "${devsha:-}" != "$sha" ] && { echo '-- BUILD MISMATCH: the apk on the device is not the copy this run installed'; return 1; }
+ return 0
+}
+
 run_pilgrim47() {
- local line url sha size vc apk ins insha pkg dir=${OUT:-/tmp/ci} fg
- echo '===== al-Nour pilgrims vc47: the dark green surface, the rows and the separators ====='
- line=$(grep -m1 '^pilgrim|' ci/review-manifest.txt 2>/dev/null)
- [ -z "$line" ] && { echo '-- FAIL: no pilgrim line in the manifest'; return 1; }
- url=$(printf '%s' "$line" | cut -d'|' -f2); sha=$(printf '%s' "$line" | cut -d'|' -f3)
- size=$(printf '%s' "$line" | cut -d'|' -f4); vc=$(printf '%s' "$line" | cut -d'|' -f5)
- apk="$dir/pilgrim-delivered.apk"; ins="$dir/pilgrim-install.apk"
- tx_fetch pilgrim "$url" "$sha" "$size" "$apk" || return 1
- echo '===== the build is unsigned, so the harness signs it with a throwaway key to install it ====='
- tx_sign "$apk" "$ins" || return 1
- insha=$(sha256sum "$ins" | cut -d' ' -f1)
- pkg=$(tx_pkg "$ins"); echo "-- the package the APK declares: ${pkg:-none}"
- [ -z "$pkg" ] && { echo '-- FAIL: the APK declares no package name'; return 1; }
- tx_install pilgrim "$ins" "$pkg" "$vc" "$insha" || return 1
+ local l39 l47 url39 sha39 size39 vc39 url47 sha47 size47 vc47 apk39 apk47 ins39 ins47 sha_ins39 sha_ins47 pkg db before after
+ echo '===== al-Nour pilgrims: vc39 then vc47 over it, without losing a row ====='
+ l39=$(grep -m1 '^pilgrim39|' ci/review-manifest.txt 2>/dev/null)
+ l47=$(grep -m1 '^pilgrim|' ci/review-manifest.txt 2>/dev/null)
+ [ -z "$l39" ] && { echo '-- FAIL: no pilgrim39 line in the manifest'; return 1; }
+ [ -z "$l47" ] && { echo '-- FAIL: no pilgrim line in the manifest'; return 1; }
+ url39=$(printf '%s' "$l39" | cut -d'|' -f2); sha39=$(printf '%s' "$l39" | cut -d'|' -f3); size39=$(printf '%s' "$l39" | cut -d'|' -f4); vc39=$(printf '%s' "$l39" | cut -d'|' -f5)
+ url47=$(printf '%s' "$l47" | cut -d'|' -f2); sha47=$(printf '%s' "$l47" | cut -d'|' -f3); size47=$(printf '%s' "$l47" | cut -d'|' -f4); vc47=$(printf '%s' "$l47" | cut -d'|' -f5)
+ apk39=/tmp/ci/pl-vc39.apk; apk47=/tmp/ci/pl-vc47.apk; ins39=/tmp/ci/pl-vc39-install.apk; ins47=/tmp/ci/pl-vc47-install.apk
+ tx_fetch pilgrim39 "$url39" "$sha39" "$size39" "$apk39" || return 1
+ tx_fetch pilgrim "$url47" "$sha47" "$size47" "$apk47" || return 1
+ echo '===== both builds are unsigned: the harness signs both with the SAME throwaway key, or the install over would be refused ====='
+ tx_sign "$apk39" "$ins39" || return 1
+ sha_ins39=$(sha256sum "$ins39" | cut -d' ' -f1)
+ tx_sign "$apk47" "$ins47" || return 1
+ sha_ins47=$(sha256sum "$ins47" | cut -d' ' -f1)
+ pkg=$(tx_pkg "$ins39"); echo "-- the package the old APK declares: ${pkg:-none}"
+ [ -z "$pkg" ] && { echo '-- FAIL: the old APK declares no package name'; return 1; }
+ echo "-- the package the new APK declares: $(tx_pkg "$ins47")"
  tx_screen
 
- echo '===== 6a: first launch ====='
- adb logcat -b all -c >/dev/null 2>&1 || true
+ echo '===== 1: the old build, fresh, so it creates its own database ====='
+ tx_install pilgrim39 "$ins39" "$pkg" "$vc39" "$sha_ins39" || return 1
+ adb root >/dev/null 2>&1 || true
+ sleep 3
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 16
- fg=$(pr_focus); echo "-- the window after the first launch: $fg"
- tx_shot pilgrim-first
- echo '-- the first screen nodes:'
- tx_nodes pilgrim-first
- for r in 'Allow|السماح|موافق|حسناً|^OK$|Got it|تخطي|Skip|ليس الآن|Not now|إغلاق|تم'; do
- if [ -n "$(tx_find "$r")" ]; then tx_tap "$r" >/dev/null 2>&1 && sleep 3; fi
- done
- echo "-- the first launch crashes: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -3 | tr '\n' '|' | head -c 300)]"
+ echo "-- the window after the first launch: $(pr_focus)"
+ echo '===== the update alarm the old build registers ====='
+ tx_alarm "$pkg" || true
+ tx_shot pl-39-first
+ echo '-- the first screen of the old build:'
+ tx_nodes pl-39-first
+ echo "-- any count on this screen: [$(br_all pl-39-first 2>/dev/null | tr -s ' \n' ' ' | head -c 400)]"
+ adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+ sleep 2
 
- echo '===== 1: the surface on the main screen ====='
- tx_shot pilgrim-surface
- echo '-- the main screen nodes, with heights in dp:'
- tx_nodes pilgrim-surface
+ echo '===== 2: the database, its schema, and the records ====='
+ db=$(pl_dbfile "$pkg"); echo "-- the database file: [${db:-none}]"
+ if [ -z "$db" ]; then echo '-- FAIL: the app created no database, so there is nothing to migrate'; return 1; fi
+ pl_pull "$pkg" "$db" "$PL_OUT/before.db" || { echo '-- FAIL: the database could not be pulled off the device'; return 1; }
+ pl_head "$PL_OUT/before.db"
+ echo '-- the schema the old build ships:'
+ python3 - "$PL_OUT/before.db" <<'PYS'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+for sql in [r[0] for r in con.execute("select sql from sqlite_master where sql is not null order by type desc, name")]:
+    print('   ' + ' '.join(sql.split()))
+PYS
+ python3 "$(dirname "${BASH_SOURCE[0]}")/pilgrim-seed.py" seed "$PL_OUT/before.db" "$PL_OUT/seed.json"
+ pl_push "$pkg" "$db" "$PL_OUT/before.db" || { echo '-- FAIL: the seeded database could not be put back'; return 1; }
+ echo "-- the data directory now: [$(adb shell "ls /data/data/$pkg/databases/" 2>/dev/null | tr -d '\r' | tr '\n' ' ')]"
 
- echo '===== 2, 4 and 5: the pilgrim list, the empty state, and a row ====='
- if tx_tap 'المتعمرين|المعتمرين|الحجاج|المسافرين|القوائم|الأسماء|Pilgrims|Pilgrim|List'; then
- sleep 7
- tx_shot pilgrim-list
- echo '-- the list nodes:'
- tx_nodes pilgrim-list
- else
- echo '-- NOT MEASURED: no pilgrim list control was on screen, so the list, the empty state and the row were not opened'
- fi
- if tx_tap 'إضافة|اضافة|جديد|Add|new|^\+$'; then
- sleep 5
- echo '-- an add form opened; what it holds:'
- tx_shot pilgrim-add
- tx_nodes pilgrim-add
- for r in 'إلغاء|Cancel|رجوع'; do
- if [ -n "$(tx_find "$r")" ]; then tx_tap "$r" >/dev/null 2>&1 && sleep 3; fi
- done
- fi
-
- echo '===== 6b: one record opened ====='
- if tx_tap '^[^ ].{2,30}$'; then
- sleep 7
- tx_shot pilgrim-record
- echo '-- the record nodes:'
- tx_nodes pilgrim-record
- echo "-- the database files the app holds: [$(adb shell run-as "$pkg" ls -l databases 2>/dev/null | tr -d '\r' | tr '\n' ' ' | head -c 300)]"
- echo "-- the record screen crashes: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in |SQLite' | tail -3 | tr '\n' '|' | head -c 300)]"
- else
- echo '-- NOT MEASURED: no row could be tapped, so no record was opened'
- fi
-
- echo '===== 3: the settings list ====='
+ echo '===== the old build, with the records in it ====='
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
- sleep 10
- if tx_tap 'الإعدادات|الاعدادات|إعدادات|Settings'; then
- sleep 7
- tx_shot pilgrim-settings
- echo '-- the settings nodes, with heights in dp:'
- tx_nodes pilgrim-settings
- echo "-- the switches and their state: [$(adb shell uiautomator dump /sdcard/pg.xml >/dev/null 2>&1; adb shell cat /sdcard/pg.xml 2>/dev/null | tr -d '\r' | grep -o 'class="android.widget.Switch"[^>]*checked="[a-z]*"' | head -12 | tr '\n' ' ')]"
+ sleep 14
+ tx_shot pl-39-seeded
+ echo '-- what the old build shows with the records in:'
+ tx_nodes pl-39-seeded
+ echo "-- any count on this screen: [$(br_all pl-39-seeded 2>/dev/null | tr -s ' \n' ' ' | head -c 400)]"
+ adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+ sleep 2
+ pl_pull "$pkg" "$db" "$PL_OUT/reference.db" && pl_head "$PL_OUT/reference.db"
+ python3 "$(dirname "${BASH_SOURCE[0]}")/pilgrim-seed.py" dump "$PL_OUT/reference.db" "$PL_OUT/reference.json"
+
+ echo '===== 3: the new build, installed over the old one ====='
+ pl_install_over "$ins47" "$pkg" "$vc47" "$sha_ins47" || return 1
+ adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+ sleep 18
+ echo "-- the window after the upgraded launch: $(pr_focus)"
+ echo '===== the update alarm the upgraded build registers ====='
+ tx_alarm "$pkg" || true
+ tx_shot pl-47-first
+ echo '-- the first screen of the upgraded app:'
+ tx_nodes pl-47-first
+ echo "-- the crashes on the upgraded launch: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -4 | tr '\n' '|' | head -c 400)]"
+
+ echo '===== the records after the upgrade ====='
+ for step in 'pilgrims|الحجاج| pilgrims' 'trips|الرحلات| trips' 'payments|المدفوعات| payments'; do
+  lab=${step%%|*}; rest=${step#*|}; ar=${rest%%|*}
+  if [ -n "$(tx_find "$ar")" ]; then
+   tx_tap "$ar" >/dev/null 2>&1 || true
+   sleep 6
+   tx_shot "pl-47-$lab"
+   echo "-- [$lab] the screen says: [$(br_all "pl-47-$lab" 2>/dev/null | tr -s ' \n' ' ' | head -c 500)]"
+   tx_nodes "pl-47-$lab"
+  else
+   echo "-- [$lab] NOT MEASURED: no control labelled $ar on this screen"
+  fi
+ done
+ adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+ sleep 2
+ pl_pull "$pkg" "$db" "$PL_OUT/after.db" && pl_head "$PL_OUT/after.db"
+ if python3 - "$PL_OUT/after.db" "$PL_OUT/after.json" <<'PYD'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+out = {'counts': {}, 'rows': {}}
+for (t,) in con.execute("select name from sqlite_master where type='table' and name not like 'sqlite_%' and name not in ('android_metadata','room_master_table')"):
+    cur = con.execute('select * from "%s"' % t)
+    names = [d[0] for d in cur.description]
+    out['rows'][t] = [dict(zip(names, r)) for r in cur.fetchall()]
+    out['counts'][t] = len(out['rows'][t])
+open(sys.argv[2], 'w').write(json.dumps(out, ensure_ascii=False, indent=1, default=str))
+print('the upgraded database read back as SQLite with %d tables' % len(out['counts']))
+PYD
+ then
+  echo '===== 4: the two databases, row by row ====='
+  python3 "$(dirname "${BASH_SOURCE[0]}")/pilgrim-compare.py" "$PL_OUT/reference.json" "$PL_OUT/after.json"
  else
- echo '-- NOT MEASURED: no settings control was on screen'
+  echo '-- the upgraded database is NOT a readable SQLite file: it is encrypted, so I cannot compare rows myself'
+  echo '-- the honest proof is therefore the screens above plus the counts, and nothing more'
+ fi
+
+ echo '===== 5: the TEXTURE checks on the upgraded build ====='
+ adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+ sleep 12
+ tx_shot pl-47-surface
+ echo '-- the surface:'
+ tx_nodes pl-47-surface
+ if tx_tap 'إعدادات|الإعدادات|Settings'; then
+  sleep 7
+  tx_shot pl-47-settings
+  echo '-- the settings list:'
+  tx_nodes pl-47-settings
+ else
+  echo '-- NOT MEASURED: no settings control on the surface'
  fi
 
  echo '===== what this round captured ====='
- for l in pilgrim-first pilgrim-surface pilgrim-list pilgrim-add pilgrim-record pilgrim-settings; do
- if [ -s "$dir/shots/$l.png" ]; then echo "-- $l: $(stat -c %s "$dir/shots/$l.png") bytes"; else echo "-- $l: NOT MEASURED, no picture was written"; fi
+ for l in pl-39-first pl-39-seeded pl-47-first pl-47-pilgrims pl-47-trips pl-47-payments pl-47-surface pl-47-settings; do
+  if [ -s "${OUT:-/tmp/ci}/shots/$l.png" ]; then echo "-- $l: $(stat -c %s "${OUT:-/tmp/ci}/shots/$l.png") bytes"; else echo "-- $l: NOT MEASURED, no picture was written"; fi
  done
  echo "-- every fatal line: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -5 | tr '\n' '|' | head -c 400)]"
  adb shell am force-stop "$pkg" >/dev/null 2>&1 || true

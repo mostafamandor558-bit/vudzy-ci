@@ -214,6 +214,9 @@ run_review() {
  if [ -f ci/clicker86-body.sh ] && grep -q '^clicker|' ci/review-manifest.txt 2>/dev/null; then
  source ci/clicker86-body.sh; run_clicker86; return $?
  fi
+ if [ -f ci/pilgrim47-body.sh ] && grep -q '^pilgrim|' ci/review-manifest.txt 2>/dev/null; then
+ source ci/pilgrim47-body.sh; run_pilgrim47; return $?
+ fi
  source ci/player-review.sh
  if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
  say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"

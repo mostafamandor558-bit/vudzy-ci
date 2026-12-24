@@ -214,6 +214,8 @@ run_boost121() {
  echo "-- the window after the first launch: $(pr_focus)"
  bz_dialog || true
  bz_intro || true
+ echo '===== the update alarm this build registers ====='
+ tx_alarm "$pkg" || true
  tx_shot boost-first
  bz_apptext boost-first
  echo '-- the first screen nodes, with heights in dp:'

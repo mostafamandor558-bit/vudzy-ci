@@ -93,10 +93,10 @@ tx_dump() { # $1 = label: write $OUT/ui/$1.xml from a FRESH dump, and say what i
  mkdir -p "${OUT:-/tmp/ci}/ui"
  rm -f "$out"
  while [ "$i" -lt 5 ]; do
-  adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
+  timeout 25 adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
   if ! grep -q '<hierarchy' "$out" 2>/dev/null; then
    adb shell rm -f /sdcard/ui.xml >/dev/null 2>&1 || true
-   err=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
+   err=$(timeout 25 adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
    adb pull /sdcard/ui.xml "$out" >/dev/null 2>&1 || true
    grep -q '<hierarchy' "$out" 2>/dev/null || echo "-- the dump on $label did not come back (try $((i + 1)) of 5): [$err]"
   fi
@@ -267,4 +267,20 @@ if len(found) >= 2:
             print('   label bottom minus container top = %.1fpx = %.1fdp' % (bo - pt, (bo - pt) / D))
             break
 PYB
+}
+
+tx_alarm() { # $1 = package: the update alarm this app registered, its type and its period
+ local pkg=$1 block n
+ n=$(adb shell dumpsys alarm 2>/dev/null | tr -d '\r' | grep -ac "$pkg" || true)
+ echo "-- [$pkg] lines in dumpsys alarm that name the package: ${n:-0}"
+ echo "-- [$pkg] the alarm receivers the package declares: [$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -aoE '[A-Za-z0-9_.$]*[Aa]larm[A-Za-z0-9_$]*' | sort -u | tr '\n' ' ')]"
+ if [ "${n:-0}" = "0" ]; then
+  echo "-- [$pkg] NO ALARM: dumpsys alarm names this package nowhere, so the app has no alarm registered at all"
+  return 1
+ fi
+ block=$(adb shell dumpsys alarm 2>/dev/null | tr -d '\r' | grep -a -B4 -A12 "$pkg" | head -70)
+ echo "-- [$pkg] the alarm block:"
+ printf '%s\n' "$block" | sed 's/^/   /'
+ echo "-- [$pkg] parsed: type=[$(printf '%s' "$block" | grep -aoE 'type=[A-Z_]+' | head -1)] period=[$(printf '%s' "$block" | grep -aoE 'repeatInterval=[0-9]+' | head -1)] window=[$(printf '%s' "$block" | grep -aoE 'window=[0-9]+' | head -1)]"
+ return 0
 }

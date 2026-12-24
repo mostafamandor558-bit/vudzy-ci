@@ -79,6 +79,8 @@ run_tv90() {
  tx_tap 'Allow|السماح' >/dev/null 2>&1 || true
  sleep 4
  fi
+ echo '===== the update alarm this build registers ====='
+ tx_alarm "$pkg" || true
  tx_shot tv90-hero
  echo '-- the hero screen nodes, with heights in dp:'
  tx_nodes tv90-hero

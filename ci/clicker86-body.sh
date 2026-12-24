@@ -36,6 +36,8 @@ run_clicker86() {
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 14
  fg=$(pr_focus); echo "-- the window after the first launch: $fg"
+ echo '===== the update alarm this build registers ====='
+ tx_alarm "$pkg" || true
  tx_shot clicker-first
  dump_fresh clicker-first >/dev/null 2>&1 || true
  echo '-- the first screen nodes:'
