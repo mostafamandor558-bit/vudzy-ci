@@ -1,27 +1,48 @@
 #!/bin/bash
-# MX Player side-by-side round.
+# Side-by-side preparation and captures: our player against MX Player, same emulator, same screen,
+# same content, same language.
 #
-# The owner wants our player compared with MX Player pixel by pixel, on the same emulator, same
-# screen, same content, same language. This stage does the setup that makes such a comparison
-# honest, then takes the pictures:
-#
-#   1. Arabic system locale (both apps must be in the same language; ours is Arabic).
-#   2. The same media for both: same folders, same file names, pushed and verified in MediaStore.
-#   3. Our build (already installed by the caller) with its media permission granted, so its
-#      library is full instead of the empty "امنح الصلاحية" screen.
-#   4. MX Player, free edition, from the APK the official site no longer serves.
-#
-# Every picture is printed into the log as base64 as well as written to $OUT/shots, because the
-# artifact expires and the pictures are the deliverable.
+# Two entries, because the two halves must never share a job:
+#   run_ours_round  captures ours_* screens. Needs the private build, so it runs in the normal
+#                   review job, which holds the repository token.
+#   run_mx_only     installs MX Player from a third-party mirror and captures mx_* screens. A
+#                   mirror APK must never sit on a runner that can reach the private repository,
+#                   so this one runs only in the token-free workflow (.github/workflows/mx-only.yml).
 #
 # Names: ours_<screen>.png and mx_<screen>.png, the same <screen> for the same screen.
-# Helpers expected from ci/emulator-probe.sh: say, capture, dump_fresh, FAILED_STEPS, OUT.
+# Every picture is also printed into the log as base64, because the artifact expires.
 
 MX_PKG=com.mxtech.videoplayer.ad
 MX_APK_URL="https://d.apkpure.net/b/APK/com.mxtech.videoplayer.ad?version=latest"
 MX_DIR=/tmp/mx
 MX_W=0
 MX_H=0
+
+# ---- helpers this file needs; the review job provides them, the MX-only job does not ----
+if ! declare -F capture >/dev/null 2>&1; then
+  OUT=${OUT:-/tmp/ci}
+  mkdir -p "$OUT/shots" "$OUT/ui"
+  FAILED_STEPS=${FAILED_STEPS:-0}
+  say() { echo; echo "===== $* ====="; }
+  shot() { adb exec-out screencap -p > "$OUT/shots/$1.png" 2>/dev/null || true; }
+  dump_fresh() {
+    local i=0
+    while [ "$i" -lt 3 ]; do
+      adb shell rm -f /sdcard/ui.xml >/dev/null 2>&1
+      rm -f /tmp/ui.xml
+      adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
+      adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1 || true
+      if [ -s /tmp/ui.xml ] && grep -q hierarchy /tmp/ui.xml; then
+        [ -n "${1:-}" ] && cp /tmp/ui.xml "$OUT/ui/$1.xml"
+        return 0
+      fi
+      i=$((i + 1)); sleep 2
+    done
+    echo "-- DUMP FAILED (${1:-}) after $i attempt(s)"
+    return 1
+  }
+  capture() { shot "$1"; dump_fresh "$1" || true; echo "-- captured $1"; }
+fi
 
 mx_nodes() { # $1 = xml path -> "x1 y1 x2 y2 clickable label"
   grep -o '<node[^>]*>' "$1" 2>/dev/null | awk '
@@ -54,13 +75,15 @@ mx_texts() { # $1 = dump label
   grep -o 'text="[^"]*"' "$OUT/ui/$1.xml" 2>/dev/null | sed 's/^text="//; s/"$//' | grep -v '^$' | sort -u | tr '\n' '|' | head -c 700
 }
 
-mx_shot() { # $1 = picture name: shot + dump + text list + the picture itself in the log
+mx_shot() { # $1 = picture name: picture + dump + the texts + the picture in the log
   capture "$1"
   echo "-- MX[$1] texts: $(mx_texts "$1")"
   mx_b64 "$1"
 }
 
-mx_tap() { # $1 = dump label, $2 = regex of the label to tap: taps the centre of the first match
+mx_fg() { adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}'; }
+
+mx_tap() { # $1 = dump label, $2 = regex of the label to tap
   local pick x y lab
   pick=$(mx_nodes "$OUT/ui/$1.xml" | awk -v pat="$2" '
  {
@@ -82,12 +105,12 @@ mx_tap() { # $1 = dump label, $2 = regex of the label to tap: taps the centre of
   return 0
 }
 
-mx_gates() { # $1 = dump label prefix, $2 = how many: clear the first-run sheets in front of the app
+mx_gates() { # $1 = label prefix, $2 = how many: the first-run sheets in front of the app
   local i=0 tag
   while [ "$i" -lt "$2" ]; do
     tag="$1_gate$i"
     capture "$tag"
-    if mx_tap "$tag" 'موافق|تمام|متابعة|حسنا|بعدين|تخطى|اسمح|السماح|Allow|Continue|Next|Got it|Skip|OK|أوافق|قبول|ليس الآن|مش دلوقتي|لاحقاً'; then
+    if mx_tap "$tag" 'موافق|تمام|متابعة|حسنا|بعدين|تخطى|اسمح|السماح|السماح بالوصول|Allow|Continue|Next|Got it|Skip|OK|أوافق|قبول|ليس الآن|مش دلوقتي|لاحقاً|تحديث لاحقاً'; then
       i=$((i + 1))
     else
       break
@@ -96,7 +119,7 @@ mx_gates() { # $1 = dump label prefix, $2 = how many: clear the first-run sheets
   echo "-- MX gates tapped: $i"
 }
 
-mx_locale() { # Arabic everywhere, the same language the owner sees
+mx_locale() { # Arabic, the language the owner sees
   say "mx: system locale to Arabic"
   adb root >/dev/null 2>&1 || true
   sleep 3
@@ -120,25 +143,41 @@ mx_locale() { # Arabic everywhere, the same language the owner sees
   echo "-- screen after the reboot: $(adb shell wm size | tr -d '\r') / $(adb shell wm density | tr -d '\r')"
 }
 
-mx_media() { # the same folders and the same file names for both apps
-  say "mx: the same media for both apps"
-  mkdir -p "$MX_DIR"
-  if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "-- ffmpeg is missing on the runner: cannot build the fixture clips (NOT MEASURED)"
+mx_resolution_gate() {
+  local size w h den
+  size=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  w=${size%x*}; h=${size#*x}
+  den=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
+  MX_W=$w; MX_H=$h
+  echo "-- resolution gate: ${w}x${h} at ${den}dpi"
+  if [ "$w" != "1080" ] || [ "$h" != "1920" ] || [ "$den" != "420" ]; then
+    echo "-- RESOLUTION GATE FAILED: ${w}x${h} at ${den}dpi, not 1080x1920 at 420 — no picture from here can be compared"
     FAILED_STEPS=$((FAILED_STEPS + 1))
     return 1
   fi
-  local spec
-  for spec in "Trips/beach 00:00:06 1280x720" "Trips/desert 00:00:04 854x480" "Family/birthday 00:00:05 640x360" "Family/old_camera 00:00:03 480x270"; do
-    local name=${spec%% *}
-    local rest=${spec#* }
-    local dur=${rest%% *}
-    local res=${rest#* }
-    local f="$MX_DIR/$(basename "$name").mp4"
-    [ -s "$f" ] && continue
-    ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=$res:rate=25:duration=$dur" \
-      -f lavfi -i "sine=frequency=440:duration=$dur" -shortest \
-      -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$f" >/dev/null 2>&1 || true
+  return 0
+}
+
+mx_media() { # the same folders and file names for both apps
+  say "mx: the same media for both apps"
+  mkdir -p "$MX_DIR"
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "-- ffmpeg is missing on the runner: the fixture clips cannot be built (NOT MEASURED)"
+    FAILED_STEPS=$((FAILED_STEPS + 1))
+    return 1
+  fi
+  local spec name rest dur res f
+  for spec in "beach 00:00:06 1280x720" "desert 00:00:04 854x480" "birthday 00:00:05 640x360" "old_camera 00:00:03 480x270"; do
+    name=${spec%% *}
+    rest=${spec#* }
+    dur=${rest%% *}
+    res=${rest#* }
+    f="$MX_DIR/$name.mp4"
+    if [ ! -s "$f" ]; then
+      ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=$res:rate=25:duration=$dur" \
+        -f lavfi -i "sine=frequency=440:duration=$dur" -shortest \
+        -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$f" >/dev/null 2>&1 || true
+    fi
     echo "-- clip $name.mp4 $(stat -c%s "$f" 2>/dev/null || echo 0) bytes ($res, $dur)"
   done
   adb shell mkdir -p /sdcard/Movies/Trips /sdcard/Movies/Family >/dev/null 2>&1 || true
@@ -157,22 +196,102 @@ mx_media() { # the same folders and the same file names for both apps
   rows=$(adb shell content query --uri content://media/external/video/media --projection _display_name 2>/dev/null | tr -d '\r' | head -10)
   echo "-- MediaStore video rows:"; echo "$rows"
   case "$rows" in
-  *_display_name=beach.mp4*|*beach*) echo "-- the clips are in MediaStore, so both apps can list them" ;;
-  *) echo "-- the clips did not reach MediaStore: a library screen would be empty for both apps (NOT MEASURED)"
+  *beach*) echo "-- the clips are in MediaStore, so both apps can list them" ;;
+  *) echo "-- the clips did not reach MediaStore: both libraries would look empty (NOT MEASURED)"
      FAILED_STEPS=$((FAILED_STEPS + 1)) ;;
   esac
 }
 
-mx_grant() { # $1 = package: media + notification permissions, so a library screen is not an empty screen
+mx_grant() { # $1 = package
   local p
   for p in android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO android.permission.READ_MEDIA_IMAGES \
            android.permission.READ_EXTERNAL_STORAGE android.permission.POST_NOTIFICATIONS; do
     adb shell pm grant "$1" "$p" >/dev/null 2>&1 || true
   done
-  echo "-- [$1] granted: $(adb shell dumpsys package "$1" 2>/dev/null | tr -d '\r' | grep -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE' | grep -m2 granted | tr -s ' ' | tr '\n' ' ')"
+  echo "-- [$1] permissions: $(adb shell dumpsys package "$1" 2>/dev/null | tr -d '\r' | grep -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE' | grep -m2 granted | tr -s ' ' | tr '\n' ' ')"
 }
 
-mx_install_mx() {
+mx_open_app() { # $1 = package, $2 = label
+  adb shell am force-stop "$1" >/dev/null 2>&1 || true
+  adb shell monkey -p "$1" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  sleep 10
+  echo "-- [$2] foreground: $(mx_fg)"
+}
+
+mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in both apps
+  local pre=$1 pkg=$2 tag
+  mx_open_app "$pkg" "$pre"
+  mx_gates "$pre" 4
+  mx_shot "${pre}_library"
+  tag="${pre}_library"
+  if mx_tap "$tag" 'المجلدات|^Folders$'; then mx_shot "${pre}_folders"; tag="${pre}_folders"; else echo "-- no folders tab on screen"; fi
+  if mx_tap "$tag" 'الموسيقى|^Music$'; then mx_shot "${pre}_music"; else echo "-- no music tab on screen"; fi
+  # back to the video list through the on-screen tab, never BACK
+  if mx_tap "${pre}_music" 'الفيديوهات|^Videos$'; then capture "${pre}_library2"; else capture "${pre}_library2"; fi
+  # the player screen: open the first row, then the controls, then their disappearance
+  adb shell input tap $(( MX_W / 2 )) $(( MX_H * 3 / 10 )) >/dev/null 2>&1 || true
+  sleep 6
+  mx_shot "${pre}_player_controls"
+  echo "-- [$pre] foreground after opening the first row: $(mx_fg)"
+  sleep 7
+  mx_shot "${pre}_player_nocontrols"
+  adb shell input tap $(( MX_W / 2 )) $(( MX_H / 2 )) >/dev/null 2>&1 || true
+  sleep 3
+  mx_shot "${pre}_player_controls2"
+  if mx_tap "${pre}_player_controls2" '⋮|المزيد|خيارات|^More$|Options'; then mx_shot "${pre}_player_menu"; else echo "-- no overflow menu on the player screen"; fi
+  # settings: the entry point, then each row that is safe to open
+  mx_open_app "$pkg" "$pre"
+  sleep 3
+  capture "${pre}_home2"
+  if mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙'; then
+    mx_shot "${pre}_settings"
+    local i=1 lab
+    while [ "$i" -le 7 ]; do
+      lab=$(mx_nodes "$OUT/ui/${pre}_settings.xml" | awk -v n="$i" '
+ $5 == "true" && ($4 - $2) >= 60 && ($3 - $1) >= 300 {
+  lab = $6
+  for (j = 7; j <= NF; j++) lab = lab " " $j
+  if (lab == "") next
+  if (lab ~ /مسح|حذف|إلغاء|شراء|اشتراك|تسجيل الخروج|reset|clear|delete|uninstall|sign out/) next
+  c++
+  if (c == n) { print lab }
+ }')
+      [ -z "$lab" ] && break
+      if mx_tap "${pre}_settings" "^$(printf '%s' "$lab" | sed 's/[][\.*^$/]/\\&/g')\$"; then
+        mx_shot "${pre}_settings_$(printf '%02d' "$i")"
+        echo "-- [$pre] settings row $i: «$lab»"
+        if ! mx_tap "${pre}_settings_$(printf '%02d' "$i")" 'رجوع|^Back$|‹'; then
+          mx_open_app "$pkg" "$pre"
+          mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙'
+        fi
+      else
+        break
+      fi
+      i=$((i + 1))
+    done
+  else
+    echo "-- no settings entry point on the home screen; the texts above are what it shows"
+  fi
+}
+
+run_ours_round() { # $1 = our package (already installed), $2 = label. No third-party apk here.
+  local pkg=$1 label=$2
+  say "ours round[$label]: our player $pkg, Arabic, with the same media MX Player will see"
+  mx_locale
+  if ! mx_resolution_gate; then return 0; fi
+  if ! mx_media; then return 0; fi
+  mx_grant "$pkg"
+  mx_walk ours "$pkg"
+  say "ours round: done"
+  return 0
+}
+
+run_mx_only() { # $1 = label. No private build, no token: this job must never be able to reach the repo.
+  local label=${1:-mx}
+  say "mx only[$label]: MX Player, Arabic, on the same screen and the same media"
+  mx_locale
+  if ! mx_resolution_gate; then return 0; fi
+  if ! mx_media; then return 0; fi
   say "mx: MX Player (free edition)"
   local apk="$MX_DIR/mx.apk"
   if [ ! -s "$apk" ]; then
@@ -183,14 +302,14 @@ mx_install_mx() {
   size=$(stat -c%s "$apk" 2>/dev/null || echo 0)
   echo "-- mx apk: $size bytes sha256=$(sha256sum "$apk" 2>/dev/null | cut -d' ' -f1)"
   if [ "$size" -lt 1000000 ]; then
-    echo "-- the download is not an apk ($size bytes): MX Player could not be fetched, so the comparison cannot run"
+    echo "-- the download is not an apk ($size bytes): MX Player could not be fetched"
     FAILED_STEPS=$((FAILED_STEPS + 1))
-    return 1
+    return 0
   fi
   if ! unzip -l "$apk" 2>/dev/null | grep -q 'AndroidManifest.xml'; then
-    echo "-- the file is not a zip/apk: NOT MEASURED"
+    echo "-- the file is not an apk/zip: NOT MEASURED"
     FAILED_STEPS=$((FAILED_STEPS + 1))
-    return 1
+    return 0
   fi
   echo "-- abis inside the apk: $(unzip -l "$apk" 2>/dev/null | awk '{print $4}' | grep -oE '^lib/[^/]+' | sort -u | tr '\n' ' ')"
   adb uninstall "$MX_PKG" >/dev/null 2>&1 || true
@@ -199,50 +318,13 @@ mx_install_mx() {
   d=$(adb shell dumpsys package "$MX_PKG" 2>/dev/null | tr -d '\r' | grep -E 'versionName|versionCode' | head -2 | tr -s ' ' | tr '\n' ' ')
   echo "-- MX BUILD UNDER TEST: $d"
   if [ -z "$d" ]; then
-    echo "-- MX Player did not install on this x86_64 emulator: that is the answer to the question, not a harness failure"
-    FAILED_STEPS=$((FAILED_STEPS + 1))
-    return 1
-  fi
-  mx_grant "$MX_PKG"
-  return 0
-}
-
-mx_open_app() { # $1 = package, $2 = label: launch and let it settle
-  adb shell am force-stop "$1" >/dev/null 2>&1 || true
-  adb shell monkey -p "$1" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
-  sleep 10
-  echo "-- [$2] foreground: $(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 -oE 'mCurrentFocus=Window\{[^}]*\}')"
-}
-
-mx_library_set() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in both apps
-  local pre=$1 pkg=$2
-  mx_open_app "$pkg" "$pre"
-  mx_gates "$pre" 4
-  mx_shot "${pre}_library"
-  local tag="${pre}_library"
-  if mx_tap "$tag" 'المجلدات|^Folders$'; then capture "${pre}_folders"; echo "-- MX[${pre}_folders] texts: $(mx_texts "${pre}_folders")"; mx_b64 "${pre}_folders"; else echo "-- no folders tab on screen"; fi
-  if mx_tap "${pre}_folders" 'الفيديوهات|^Videos$'; then capture "${pre}_library2"; echo "-- back on the videos tab"; fi
-  if mx_tap "${pre}_library2" 'الموسيقى|^Music$'; then capture "${pre}_music"; echo "-- MX[${pre}_music] texts: $(mx_texts "${pre}_music")"; mx_b64 "${pre}_music"; else echo "-- no music tab on screen"; fi
-}
-
-run_mx_round() { # $1 = our package (already installed), $2 = label
-  local pkg=$1 label=$2
-  say "mx round[$label]: our player $pkg against MX Player, same emulator, same screen, same content, Arabic"
-  mx_locale
-  local size
-  size=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
-  MX_W=${size%x*}; MX_H=${size#*x}
-  if [ "$MX_W" != "1080" ] || [ "$MX_H" != "1920" ]; then
-    echo "-- RESOLUTION GATE FAILED: ${MX_W}x${MX_H}, not 1080x1920 — no picture from here can be compared"
+    echo "-- MX Player did not install on this x86_64 emulator: that IS the answer to the question, not a harness failure"
+    echo "-- the exact adb refusal is the install line above"
     FAILED_STEPS=$((FAILED_STEPS + 1))
     return 0
   fi
-  if ! mx_media; then return 0; fi
-  mx_grant "$pkg"
-  mx_library_set ours "$pkg"
-  if mx_install_mx; then
-    mx_library_set mx "$MX_PKG"
-  fi
-  say "mx round: done"
+  mx_grant "$MX_PKG"
+  mx_walk mx "$MX_PKG"
+  say "mx only: done"
   return 0
 }
