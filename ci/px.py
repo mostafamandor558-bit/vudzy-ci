@@ -488,7 +488,7 @@ def audit():
                 picked = n
                 break
         if picked:
-            rr, why = radius_of(img, picked, (sx, sy))
+            rr, why = radius_of(img, picked, sx, sy)
             print('-- [%s] S11 selected item on the bar: box %d x %d px = %.1f x %.1f dp, fill %s, radius %s'
                   % (label, picked['w'], picked['h'], picked['w'] / scale, picked['h'] / scale,
                      hexc(img.px(int(((picked['l'] + picked['r']) / 2.0) * sx), int((picked['t'] + 6) * sy))),
@@ -562,21 +562,49 @@ def contract():
     verdict(all(lums[i] > lums[i + 1] for i in range(3)), 'S5.1 luminance falls strictly top to bottom')
     verdict(near(hexc(pts[3]), '#060503', 3)[0], 'S5.1 the 90%% sample is #060503 +-3')
 
-    # S5.2 glow: top centre at y=30dp against both top corners at x=8dp and width-8dp
-    yg = int(30 * scale * sy)
+    # S5.2 glow: three sample points on plain surface. The y is chosen per screen, below any header
+    # or chrome, because a corner patch that lands on an icon is a reading of the icon.
+    PW, PH = 169, 21
 
-    def grey_mean(cx, cy, half=2):
-        vals = [lum(img.px(x, y)) for y in range(max(0, cy - half), min(img.h, cy + half + 1))
-                for x in range(max(0, cx - half), min(img.w, cx + half + 1))]
-        return sum(vals) / len(vals) if vals else 0.0
+    def patch(cx, cy, w=PW, h=PH, anchor=None):
+        if anchor == 'left':
+            x0 = 0
+        elif anchor == 'right':
+            x0 = img.w - w
+        else:
+            x0 = cx - w // 2
+        y0 = cy - h // 2
+        vals = [lum(img.px(x, y)) for y in range(max(0, y0), min(img.h, y0 + h))
+                for x in range(max(0, x0), min(img.w, x0 + w))]
+        if not vals:
+            return None, None
+        m = sum(vals) / len(vals)
+        sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
+        return m, sd
 
-    cc = grey_mean(img.w // 2, yg)
-    cl = grey_mean(X8, yg)
-    cr = grey_mean(img.w - X8, yg)
-    brighter = max(cl, cr)
-    print('-- S5.2 glow: centre %.2f, corners %.2f / %.2f, centre minus brighter corner %+.2f'
-          % (cc, cl, cr, cc - brighter))
-    verdict(0.6 <= cc - brighter <= 3.0, 'S5.2 glow in +0.6..+3.0')
+    best = None
+    for ydp in (30, 44, 58, 72):
+        cy = int(ydp * scale * sy)
+        cl, sdl = patch(0, cy, anchor='left')
+        cc, sdc = patch(img.w // 2, cy)
+        cr, sdr = patch(0, cy, anchor='right')
+        if None in (cl, cc, cr):
+            continue
+        rough = max(sdl, sdc, sdr)
+        if best is None or rough < best[0]:
+            best = (rough, ydp, cl, cc, cr)
+    if best is None:
+        print('-- S5.2 glow NOT MEASURED: no clean band of surface was found for the three points')
+    else:
+        rough, ydp, cl, cc, cr = best
+        brighter = max(cl, cr)
+        dgl = cc - brighter
+        print('-- S5.2 glow patch %dx%d px (%.0f x %.0f dp), three points, y = %ddp (the cleanest band: patch roughness %.2f)'
+              % (PW, PH, PW / scale, PH / scale, ydp, rough))
+        print('-- S5.2 glow: centre %.2f, corners %.2f / %.2f, centre minus brighter corner %+.2f' % (cc, cl, cr, dgl))
+        verdict(0.6 <= dgl <= 3.0, 'S5.2 glow in the contract band +0.6..+3.0 at this geometry')
+        if dgl > 3.0:
+            print('   NOTE S5.2 reads above +3.0, which is saturation (the corner patches sit inside the falloff and lift with the centre), not a stronger glow')
 
     # S2.5 bar fill, in a slot that is not selected: the left third
     if bt:
