@@ -105,7 +105,17 @@ def stdev_region(img, x0, y0, x1, y1):
 
 
 def nodes(xml_path):
-    root = ET.parse(xml_path).getroot()
+    # The dump can arrive as one long line with a second copy (or a status line) after the tree,
+    # so cut it down to exactly one document before parsing. Single-line dumps defeat a line-based
+    # filter, which is why this is done on the text rather than with sed/awk.
+    raw = open(xml_path, 'r', encoding='utf-8', errors='replace').read()
+    i = raw.find('<?xml')
+    if i < 0:
+        i = raw.find('<hierarchy')
+    j = raw.find('</hierarchy>')
+    if j > i >= 0:
+        raw = raw[i:j + len('</hierarchy>')]
+    root = ET.fromstring(raw)
     out = []
     for n in root.iter('node'):
         m = n.get('bounds') or ''
@@ -157,24 +167,34 @@ def radius_of(img, rect, sx, sy):
     l, t, r, b = [int(rect[k] * s) for k, s in (('l', sx), ('t', sy), ('r', sx), ('b', sy))]
     h = b - t
     if l < 4 or h < 20:
-        return None, None
+        return None, 'the row is too close to the screen edge or too short to read a corner from'
     fill = img.px(l + min(30, (r - l) // 3), t + h // 2)
     bg = img.px(max(0, l - 6), t + h // 2)
-    if dist(fill, bg) < 12:
+    d = dist(fill, bg)
+    if d < 3:
         bg = img.px(l + min(30, (r - l) // 3), max(0, t - 8))
-    if dist(fill, bg) < 12:
-        return None, 'the row fill and the background are the same colour, so no edge to measure'
-    maxr = min(60, h // 2)
+        d = dist(fill, bg)
+    if d < 3:
+        return None, 'the row and what is behind it differ by less than 3 levels (%s vs %s), so there is no edge to follow' % (fill, bg)
+    # the app's palette is dark on dark: the threshold has to come from the actual contrast, not a fixed 25
+    thr = max(3.0, d * 0.5)
+    maxr = min(80, h // 2)
+    last = None
     for k in range(0, maxr):
         y = t + k
         first = None
-        for x in range(l, min(r, l + 200)):
-            if dist(img.px(x, y), bg) > 25:
+        for x in range(l, min(r, l + 220)):
+            if dist(img.px(x, y), bg) > thr:
                 first = x
                 break
-        if first is not None and first <= l + 1:
+        if first is None:
+            continue
+        last = first
+        if first <= l + 1:
             return k, None
-    return None, 'the edge never came back to the row bound within %d px' % maxr
+    if last is None:
+        return None, 'no pixel inside the row differs from the background by more than %.0f levels' % thr
+    return None, 'the fill never reached the row bound within %d px (closest %d px in)' % (maxr, last - l)
 
 
 def ink_of(img, rect, sx, sy, fill):
