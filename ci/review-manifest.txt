@@ -1,7 +1,1 @@
-smoke-player|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/player-vc282/Player-1.27.21-vc282-x86_64-unsigned.apk|452cd3babf67449d910f30432d2ff41fa418ff7c7063a249bb19a9e3e7436d7d|14109873|282
-smoke-scores|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/scores-vc89/scores-vc89-1.7.65-unsigned.apk|4175ac851e3ee1d746d723d8ce069600f6d5c033ac0802f4ec406fbf3a7fbd4f|1700274|89
-smoke-boost|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/boost-vc123/VudzyBoost-vc123-unsigned.apk|1ec117da8bd14b28bb84744964c9c348478cb4ce51cb9b535a5ad59cc327ece2||123
-smoke-clicker|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/clicker-vc89/VudzyClicker-1.1.77-vc89-EMULATOR-ONLY.apk|8d524a865c557192d1bc0cd1d1acc1c6a54f41a20960deac9b8aee25507fccbf||89
-smoke-tv|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/tv-vc101/vudzy-tv-1.0.101-vc101.apk|1c03eb8f01fffd3046734e2abf5dd589f5b330c144835b0201ef03021a254671|392899|101
-smoke-tube|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/tube-vc121/VudzyTube-5.12.22-vc121-x86_64-unsigned.apk|a33806a05174b75c97d124a4aa75ce2badb02b4cc1864f58882035c03fdb8afa|62429761|121
-smoke-browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc59/VudzyBrowser-1.0.58-vc59-signed.apk|09cc441b7eb3a59cac74d3c23535010fa32f904cb71ee4f505d1eb3e909229cd|77045930|59
+mx-player|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/player-vc282/Player-1.27.21-vc282-x86_64-unsigned.apk|452cd3babf67449d910f30432d2ff41fa418ff7c7063a249bb19a9e3e7436d7d|14109873|282
