@@ -26,6 +26,22 @@ tv_tap_any() { # $1... = patterns to try in order; the first that finds somethin
  return 1
 }
 
+tx_prefs() { # $1 = a tag for the moment this was taken
+ local tag=${1:-snap}
+ echo "-- prefs [$tag]: the app's own store, read straight off the device"
+ adb root >/dev/null 2>&1 || true
+ sleep 3
+ echo "---- shared_prefs listing"
+ adb shell 'ls -l /data/data/com.vudzy.tv/shared_prefs/ 2>&1' | tr -d '\r' | head -20
+ for f in $(adb shell 'ls /data/data/com.vudzy.tv/shared_prefs/ 2>/dev/null' | tr -d '\r'); do
+  echo "---- $f"
+  adb shell "cat /data/data/com.vudzy.tv/shared_prefs/$f" 2>&1 | tr -d '\r' | head -80
+ done
+ echo "---- databases listing"
+ adb shell 'ls -l /data/data/com.vudzy.tv/databases/ 2>&1' | tr -d '\r' | head -20
+ echo "---- prefs [$tag] end"
+}
+
 tv_first_card() { # tap the first clickable node below y=$1 inside the height band $2..$3, and say which it was
  local below=${1:-0} minh=${2:-200} maxh=${3:-100000} hit
  tx_dump __find >/dev/null 2>&1 || true
@@ -157,6 +173,7 @@ run_tv90() {
   tx_shot tv-parts-active
   tx_nodes tv-parts-active || true
   tv_contract tv-parts-active
+  tx_prefs after-open
   # the hero only draws once something has actually been played, so try to play from here.
   # Whatever appears is the result: an empty player is a finding, not a failed step.
   echo '-- 3b: playing the first thing on this page, because the hero reads playback history'
@@ -194,6 +211,7 @@ run_tv90() {
     esac
    fi
   done
+  tx_prefs after-back-home
   tx_shot tv-home-after
   tx_nodes tv-home-after || true
   echo '-- the hero capture: home after one title was opened, which is the only state the hero draws in'
