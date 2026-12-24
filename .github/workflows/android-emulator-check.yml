@@ -62,7 +62,7 @@ jobs:
  target: google_apis
  arch: x86_64
  force-avd-creation: false
- emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+ emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest -skin 1080x1920
  disable-animations: false
  emulator-boot-timeout: 900
  script: echo "AVD snapshot created"
@@ -79,7 +79,7 @@ jobs:
  target: google_apis
  arch: x86_64
  force-avd-creation: false
- emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+ emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest -skin 1080x1920
  disable-animations: true
  emulator-boot-timeout: 900
  script: |
@@ -119,4 +119,3 @@ jobs:
  /tmp/ci/logcat*.txt 2>/dev/null | head -60 || echo "none found"
  echo '\`\`\`'
  } >> "$GITHUB_STEP_SUMMARY"
-
