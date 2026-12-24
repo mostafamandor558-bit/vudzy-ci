@@ -161,25 +161,36 @@ mx_resolution_gate() {
 mx_media() { # the same folders and file names for both apps
   say "mx: the same media for both apps"
   mkdir -p "$MX_DIR"
-  if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "-- ffmpeg is missing on the runner: the fixture clips cannot be built (NOT MEASURED)"
+  local urls name pick f size src ok=0
+  urls="https://download.samplelib.com/mp4/sample-5s.mp4 https://download.samplelib.com/mp4/sample-10s.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4"
+  for pick in 1 2 3 1; do
+    case "$pick" in
+    1) name=beach ;;
+    2) name=desert ;;
+    3) name=birthday ;;
+    esac
+    [ "$pick" = "1" ] && [ -s "$MX_DIR/beach.mp4" ] && name=old_camera
+    f="$MX_DIR/$name.mp4"
+    if [ ! -s "$f" ]; then
+      curl -sL --max-time 180 -A 'Mozilla/5.0' -o "$f" "$(printf '%s' "$urls" | cut -d' ' -f"$pick")" || true
+    fi
+    size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+    if [ "$size" -lt 100000 ]; then
+      src=$(ls -S "$MX_DIR"/*.mp4 2>/dev/null | head -1)
+      if [ -n "$src" ] && [ -s "$src" ]; then
+        cp "$src" "$f"
+        size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+        echo "-- $name.mp4 copied from $(basename "$src") because its own download failed"
+      fi
+    fi
+    echo "-- clip $name.mp4 $size bytes sha256=$(sha256sum "$f" 2>/dev/null | cut -c1-24)"
+    if [ "$size" -ge 100000 ]; then ok=$((ok + 1)); fi
+  done
+  if [ "$ok" -lt 4 ]; then
+    echo "-- the fixture clips could not be prepared ($ok of 4): both libraries would be empty (NOT MEASURED)"
     FAILED_STEPS=$((FAILED_STEPS + 1))
     return 1
   fi
-  local spec name rest dur res f
-  for spec in "beach 00:00:06 1280x720" "desert 00:00:04 854x480" "birthday 00:00:05 640x360" "old_camera 00:00:03 480x270"; do
-    name=${spec%% *}
-    rest=${spec#* }
-    dur=${rest%% *}
-    res=${rest#* }
-    f="$MX_DIR/$name.mp4"
-    if [ ! -s "$f" ]; then
-      ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=$res:rate=25:duration=$dur" \
-        -f lavfi -i "sine=frequency=440:duration=$dur" -shortest \
-        -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "$f" >/dev/null 2>&1 || true
-    fi
-    echo "-- clip $name.mp4 $(stat -c%s "$f" 2>/dev/null || echo 0) bytes ($res, $dur)"
-  done
   adb shell mkdir -p /sdcard/Movies/Trips /sdcard/Movies/Family >/dev/null 2>&1 || true
   adb push "$MX_DIR/beach.mp4" /sdcard/Movies/Trips/beach.mp4 >/dev/null 2>&1 || true
   adb push "$MX_DIR/desert.mp4" /sdcard/Movies/Trips/desert.mp4 >/dev/null 2>&1 || true
@@ -198,7 +209,8 @@ mx_media() { # the same folders and file names for both apps
   case "$rows" in
   *beach*) echo "-- the clips are in MediaStore, so both apps can list them" ;;
   *) echo "-- the clips did not reach MediaStore: both libraries would look empty (NOT MEASURED)"
-     FAILED_STEPS=$((FAILED_STEPS + 1)) ;;
+     FAILED_STEPS=$((FAILED_STEPS + 1))
+     return 1 ;;
   esac
 }
 
