@@ -470,6 +470,20 @@ def audit():
                       % (label, n['text'][:26], n['h'], n['h'] / scale, raw.strip() or 'not carried by the dump'))
                 break
 
+    # The empty band above the bar: the thing that makes a screen look half-built even when
+    # every measurement passes. Measured, not judged: content rows above lum 30, then the gap.
+    lastc = None
+    for yy in range(int(img.h * 0.45), (bt - 6) if bt else img.h):  # stop above the bar's own hairline
+        n = sum(1 for xx in range(int(img.w * 0.04), int(img.w * 0.96), 3) if lum(img.px(xx, yy)) > 30)
+        if n > 15:
+            lastc = yy
+    if lastc and bt:
+        gap = bt - lastc
+        print('-- [%s] EMPTY BAND above the bar: content ends at y=%d (%.1f dp), the bar starts at %d, so %.1f dp of nothing'
+              % (label, lastc, lastc / scale, bt, gap / scale))
+        if gap / scale >= 96:
+            print('   NOTE [%s] a gap of %.0f dp reads as unfinished: either fill it or do not draw the surface that far' % (label, gap / scale))
+
     # S11 the bar: height, fill, the labels on it, and the selected pill
     if bt:
         labels = [n for n in ns if n['text'] and n['t'] >= bt]
@@ -582,29 +596,41 @@ def contract():
         sd = math.sqrt(sum((v - m) ** 2 for v in vals) / len(vals))
         return m, sd
 
+    # A fixed y samples wherever the glow happens to sit on that screen, which is how a glow that
+    # exists reads as absent. Sweep the whole content area instead, keep only bands of plain surface,
+    # and report the maximum and the y it was found at.
     best = None
-    for ydp in (30, 44, 58, 72):
-        cy = int(ydp * scale * sy)
+    plain = 0
+    swept = 0
+    cy = int(img.h * 0.04)
+    limit = (bt - int(8 * scale)) if bt else int(img.h * 0.85)
+    while cy + PH < limit:
         cl, sdl = patch(0, cy, anchor='left')
         cc, sdc = patch(img.w // 2, cy)
         cr, sdr = patch(0, cy, anchor='right')
-        if None in (cl, cc, cr):
-            continue
-        rough = max(sdl, sdc, sdr)
-        if best is None or rough < best[0]:
-            best = (rough, ydp, cl, cc, cr)
+        if None not in (cl, cc, cr):
+            rough = max(sdl, sdc, sdr)
+            swept += 1
+            if rough <= 2.5:
+                plain += 1
+                d = cc - max(cl, cr)
+                if best is None or d > best[1]:
+                    best = (cy, d, rough, cl, cc, cr)
+        cy += int(4 * scale)
     if best is None:
-        print('-- S5.2 glow NOT MEASURED: no clean band of surface was found for the three points')
+        print('-- S5.2 glow NOT MEASURED: no band of plain surface was found to sample (%d bands swept)' % swept)
     else:
-        rough, ydp, cl, cc, cr = best
-        brighter = max(cl, cr)
-        dgl = cc - brighter
-        print('-- S5.2 glow patch %dx%d px (%.0f x %.0f dp), three points, y = %ddp (the cleanest band: patch roughness %.2f)'
-              % (PW, PH, PW / scale, PH / scale, ydp, rough))
-        print('-- S5.2 glow: centre %.2f, corners %.2f / %.2f, centre minus brighter corner %+.2f' % (cc, cl, cr, dgl))
+        cy, dgl, rough, cl, cc, cr = best
+        ydp = cy / scale
+        print('-- S5.2 glow patch %dx%d px (%.0f x %.0f dp), three points, swept %d bands of which %d are plain surface: maximum at y = %.0fdp'
+              % (PW, PH, PW / scale, PH / scale, swept, plain, ydp))
+        print('-- S5.2 glow: centre %.2f, corners %.2f / %.2f, centre minus brighter corner %+.2f at y=%.0fdp (roughness %.2f)'
+              % (cc, cl, cr, dgl, ydp, rough))
         verdict(0.6 <= dgl <= 3.0, 'S5.2 glow in the contract band +0.6..+3.0 at this geometry')
         if dgl > 3.0:
             print('   NOTE S5.2 reads above +3.0, which is saturation (the corner patches sit inside the falloff and lift with the centre), not a stronger glow')
+        if dgl < 0.6:
+            print('   NOTE S5.2 the maximum anywhere on the plain surface is below the floor, so the glow is absent on this screen, not merely off-centre')
 
     # S2.5 bar fill, in a slot that is not selected: the left third
     if bt:
