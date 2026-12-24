@@ -95,13 +95,16 @@ run_tv90() {
   FAILED_STEPS=$((FAILED_STEPS + 1)); return 1
  fi
 
+ # keep the battery-optimisation dialog from ever covering the app: the system only raises it
+ # when the package is not already on the deviceidle whitelist.
+ adb shell dumpsys deviceidle whitelist +com.vudzy.tv >/dev/null 2>&1 || true
  adb shell monkey -p com.vudzy.tv -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
  sleep 16
  # a fresh install raises the background-run sheet over the app; clear it before any capture
  for i in 1 2 3; do
   tx_dump __perm || break
   if grep -qE '^[^|]*\|.*\| (C|-) *$' /dev/null 2>/dev/null; then :; fi
-  if tx_nodes __perm 2>/dev/null | grep -qE '\| (Allow|السماح)$|\| (Allow|السماح) *\|'; then
+  if tx_nodes __perm 2>/dev/null | grep -qE '(^|[|] *)(Allow|السماح) *\|'; then
    echo '-- a system sheet is over the app: dismissing it with its own Allow button'
    tv_tap_any '^Allow$|^السماح$' || true
    sleep 6
@@ -109,6 +112,14 @@ run_tv90() {
    break
   fi
  done
+ # a green run that photographed a system dialog is the failure this guard exists to catch
+ FOCUS=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus)
+ echo "-- the window on top before the first capture: ${FOCUS:-unknown}"
+ case "$FOCUS" in
+  *com.vudzy.tv*) : ;;
+  *) echo "-- NOT MEASURED: the window on top is not com.vudzy.tv, so every capture would photograph something else. Stopping the TV pass here."
+     FAILED_STEPS=$((FAILED_STEPS + 1)); return 1 ;;
+ esac
  tx_shot tv-home-cold
  tx_nodes tv-home-cold || true
  echo '-- the home screen before anything has been opened: the hero is GONE here by design, so this is not a hero verdict'
