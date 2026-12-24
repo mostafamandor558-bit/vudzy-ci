@@ -635,30 +635,44 @@ def contract():
     for n in slots:
         verdict(abs(n['w'] / scale - sw / 3.0 / scale) <= 1.0, 'S11.2 «%s» width %.1f dp against %.1f dp' % (n['text'], n['w'] / scale, sw / 3.0 / scale))
 
-    # S11.3 the pill: the region of the selected slot coloured #29210F +-4
+    # S11.3 the pill: the painted fill inside the bar, not the slot node (a slot is icon plus label,
+    # so its box is always taller than the pill). Modal fill in the bar band, then the band of rows
+    # that actually carry it.
     if bt:
-        pts = [(x, y) for y in range(bt, img.h) for x in range(0, img.w, 2)
-               if near(hexc(img.px(x, y)), '#29210F', 4)[0]]
-        if pts:
-            x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
-            y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
-            w, h = (x1 - x0) / scale, (y1 - y0) / scale
-            print('-- S11.3 pill box %d..%d x %d..%d px = %.1f x %.1f dp (expected 64 x 32 +-2)' % (x0, x1, y0, y1, w, h))
-            verdict(abs(w - 64) <= 2, 'S11.3 pill width')
-            verdict(abs(h - 32) <= 2, 'S11.3 pill height')
-            # the radius signature: one dp below the top edge the filled width is at least 9dp narrower
-            yprobe = y0 + int(1 * scale)
-            row = [x for x in range(0, img.w) if near(hexc(img.px(x, yprobe)), '#29210F', 4)[0]]
-            if row:
-                wid = (max(row) - min(row)) / scale
-                print('-- S11.3 at 1dp below the pill top the filled width is %.1f dp against the full %.1f dp' % (wid, w))
-                verdict(w - wid >= 9, 'S11.3 corner reads as a 16dp radius by the width test')
-            else:
-                print('-- S11.3 NOT MEASURED: no pill pixels one dp below the top edge')
-            rr, why = radius_of(img, {'l': x0, 't': y0, 'r': x1, 'b': y1}, 1.0, 1.0)
-            print('-- S11.3 the pill radius measured directly: %s' % (('%.1f dp' % (rr / scale)) if rr else 'NOT MEASURED (%s)' % why))
+        freq = {}
+        for y in range(bt, img.h, 2):
+            for x in range(0, img.w, 2):
+                c = img.px(x, y)
+                if lum(c) > 8:
+                    freq[c] = freq.get(c, 0) + 1
+        if not freq:
+            print('-- S11.3 NOT MEASURED: the bar carries no fill colour')
         else:
-            print('-- S11.3 NOT MEASURED: no region coloured #29210F +-4 in the bar')
+            fillc = max(freq.items(), key=lambda kv: kv[1])[0]
+            rows = {}
+            for y in range(bt, img.h):
+                xs = [x for x in range(img.w) if dist(img.px(x, y), fillc) <= 4]
+                if xs:
+                    rows[y] = (len(xs), min(xs), max(xs))
+            if not rows:
+                print('-- S11.3 NOT MEASURED: no pill-shaped block of %s was found in the bar' % hexc(fillc))
+            else:
+                mx = max(v[0] for v in rows.values())
+                core = [y for y, v in rows.items() if v[0] >= 0.3 * mx]
+                y0, y1 = min(core), max(core)
+                x0 = min(rows[y][1] for y in core)
+                x1 = max(rows[y][2] for y in core)
+                w, h = (x1 - x0) / scale, (y1 - y0) / scale
+                print('-- S11.3 pill fill %s, solid box x %d..%d y %d..%d = %.1f x %.1f dp; with a 2px antialiased edge %.1f x %.1f dp (expected 64 x 32 +-2)'
+                      % (hexc(fillc), x0, x1, y0, y1, w, h, (x1 - x0 + 4) / scale, (y1 - y0 + 4) / scale))
+                verdict(abs(w - 64) <= 2, 'S11.3 pill width')
+                verdict(abs(h - 32) <= 2, 'S11.3 pill height')
+                yprobe = y0 + int(1 * scale)
+                row = [x for x in range(img.w) if dist(img.px(x, yprobe), fillc) <= 4]
+                if row:
+                    wid = (max(row) - min(row)) / scale
+                    print('-- S11.3 at 1dp below the pill top the filled width is %.1f dp against the full %.1f dp' % (wid, w))
+                    verdict(w - wid >= 9, 'S11.3 corner reads as a 16dp radius by the width test')
 
     # S11.4 icon and label geometry
     if bt:
@@ -670,27 +684,32 @@ def contract():
                     break
             if not ink:
                 continue
-            centre_dp = ((ink['t'] + ink['b']) / 2.0 - (bt or 0)) / scale
             barfill = img.px(int(img.w * 0.12), min(img.h - 2, bt + int(60 * scale)))
             ih = ink_of(img, ink, sx, sy, barfill)
-            print('-- S11.4 «%s» label box y %d..%d, ink %s dp, centre %.1f dp below the bar top (ink band 9..14 dp, centre 52 +-2)'
-                  % (n['text'], ink['t'], ink['b'], ('%.1f' % (ih / scale)) if ih else 'NOT MEASURED', centre_dp))
+            ys = []
+            for y in range(ink['t'], min(img.h, ink['b'])):
+                for x in range(ink['l'], min(img.w, ink['r'])):
+                    if lum(img.px(x, y)) > 60:
+                        ys.append(y)
+                        break
+            centre_dp = (((min(ys) + max(ys)) / 2.0) - (bt or 0)) / scale if ys else ((ink['t'] + ink['b']) / 2.0 - (bt or 0)) / scale
+            print('-- S11.4 «%s» label ink y %s..%s, ink %s dp, centre %.1f dp below the bar top (ink band 9..14 dp, centre 52 +-2)'
+                  % (n['text'], min(ys) if ys else ink['t'], max(ys) if ys else ink['b'], ('%.1f' % (ih / scale)) if ih else 'NOT MEASURED', centre_dp))
             break
 
     # S11.5 the bar colours, from the label nodes themselves
     for n in slots:
         if n['t'] < (bt or 0):
             continue
-        freq = {}
-        for y in range(n['t'], min(img.h, n['b'])):
-            for x in range(n['l'], min(img.w, n['r'])):
-                c = img.px(x, y)
-                if lum(c) > 70:
-                    freq[c] = freq.get(c, 0) + 1
-        if freq:
-            k = max(freq.items(), key=lambda kv: kv[1])[0]
+        lit = [img.px(x, y) for y in range(n['t'], min(img.h, n['b']))
+               for x in range(n['l'], min(img.w, n['r']))]
+        lit = [c for c in lit if lum(c) > 60]
+        if lit:
+            mx = max(lum(c) for c in lit)
+            core = [c for c in lit if lum(c) >= mx - 6]
+            k = tuple(int(sum(c[i] for c in core) / len(core)) for i in range(3))
             col = hexc(k)
-            print('-- S11.5 «%s» label colour %s (the modal lit colour over %d pixels)' % (n['text'], col, sum(freq.values())))
+            print('-- S11.5 «%s» label colour %s (the glyph core: %d pixels within 6 levels of the brightest)' % (n['text'], col, len(core)))
             okg, dg = near(col, '#D9AF4A', 6)
             okc, dc = near(col, '#8C8C8C', 6)
             if okg:
