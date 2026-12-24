@@ -87,6 +87,11 @@ jobs:
  # wrong numbers, it produces plausible ones that are quietly false, so the run refuses to install
  # anything or measure anything unless the device is the 1080x1920 / 420dpi the dp bands were
  # derived on. Run 51618853678 booted at 320x640 and this is what stops that from being measured.
+ # The AVD's own config.ini wins over -skin (run 51621501432 still booted at 320x640), so the geometry
+ # the dp bands were derived on is set explicitly first, then verified.
+ adb shell wm size 1080x1920
+ adb shell wm density 420
+ sleep 2
  GOT=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
  DEN=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
  echo "resolution gate: wm size=$GOT density=$DEN (the dp bands assume 1080x1920 at 420)"
