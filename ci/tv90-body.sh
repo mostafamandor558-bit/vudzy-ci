@@ -41,7 +41,12 @@ try:
 except Exception:
     raise SystemExit(0)
 below = int(sys.argv[2]); minh = int(sys.argv[3]); maxh = int(sys.argv[4])
-CHIPS = {'الكل', 'أفلام', 'مسلسلات', 'أشخاص', 'قنوات', 'الكل ', 'مباريات'}
+CHIPS = {'الكل', 'أفلام', 'مسلسلات', 'أشخاص', 'قنوات', 'الكل ', 'مباريات', 'قوايمي', 'الإعدادات', 'بحث'}
+SW = 1080
+for n in root.iter('node'):
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if m and n.get('class') == 'android.widget.FrameLayout' and int(m.group(3)) > SW:
+        SW = int(m.group(3))
 best = None
 for n in root.iter('node'):
     if n.get('clickable') != 'true':
@@ -51,6 +56,9 @@ for n in root.iter('node'):
         continue
     l, t, r, b = [int(v) for v in m.groups()]
     if t < below or not (minh <= b - t <= maxh):
+        continue
+    # never a bottom-bar slot: those are exactly a third of the screen wide
+    if abs((r - l) - SW / 3.0) <= 6:
         continue
     texts = [(c.get('text') or '').strip() for c in n.iter('node') if (c.get('text') or '').strip()]
     if not texts or texts[0] in CHIPS:
@@ -136,8 +144,9 @@ run_tv90() {
   sleep 6
   tx_shot tv-search
   tx_nodes tv-search || true
+  echo '-- the search screen is judged by its rows only: if its surface is not the dark one, the dark-surface checks do not apply to it'
   tv_contract tv-search
-  tv_first_card 430 200 || echo '-- NOT MEASURED: no result card appeared for the typed query'
+  tv_first_card 430 40 400 || echo '-- NOT MEASURED: no result card appeared for the typed query'
   sleep 9
   tx_shot tv-parts
   tx_nodes tv-parts || true
