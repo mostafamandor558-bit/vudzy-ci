@@ -105,10 +105,13 @@ tb_scroll_to() { # $1 = regex that must appear in the dump
   echo "-- never appeared: $1"; return 1
 }
 
-tb_partial() { # size of OUR download only: the biggest file under the download folders whose name has "buck"
-  adb shell "ls -l /sdcard/Download/VideoSaver/Video /sdcard/Download 2>/dev/null" | tr -d '\r' \
-    | awk '$NF ~ /buck/ {print $5" "$NF}' | sort -rn | head -1 \
-    | awk '{print ($1=="" ? 0 : $1)"\t"($2=="" ? "none" : $2)}'
+tb_partial() { # the biggest candidate file for OUR download, anywhere the app could be writing it
+  # the finished file lands in /sdcard/Download/VideoSaver/Video, but a running transfer may sit in a
+  # temp or .part file inside the app's own storage, so both places are scanned.
+  { adb shell "ls -l /sdcard/Download /sdcard/Download/VideoSaver/Video /sdcard/Android/data/app.vd.videosaver/files /sdcard/Android/data/app.vd.videosaver/cache 2>/dev/null"
+    adb shell su 0 sh -c "ls -l /data/data/app.vd.videosaver/files /data/data/app.vd.videosaver/cache /data/data/app.vd.videosaver/no_backup 2>/dev/null"
+  } | tr -d '\r' | awk '$5 ~ /^[0-9]+$/ && $NF !~ /:$/ && ($NF ~ /buck/ || $NF ~ /[.]part/ || $NF ~ /[.]tmp/ || $NF ~ /[.]download/) {print $5" "$NF}' \
+    | sort -rn | head -1 | awk '{print ($1=="" ? 0 : $1)"\t"($2=="" ? "none" : $2)}'
 }
 
 tb_allfiles() { # the files in the app's download folders, biggest first
