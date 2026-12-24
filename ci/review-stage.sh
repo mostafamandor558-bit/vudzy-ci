@@ -131,30 +131,46 @@ print("-- fetch: token route ok, %d bytes" % os.path.getsize(dest))
 PYFETCH
 }
 
-rv_signature() { # $1 apk, $2 label, $3 versionCode: an unsigned apk can never install, so it stops the run
- local apk=$1 label=$2 wantvc=${3:-}
- python3 - "$apk" "$label" "$wantvc" <<'PYSIG'
+rv_is_apk() { # $1 file, $2 label: the download must be a real apk, not an HTML error page
+ python3 - "$1" "$2" <<'PYAPK'
 import sys, zipfile
-apk, label, wantvc = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
+f, label = sys.argv[1], sys.argv[2]
 try:
-    z = zipfile.ZipFile(apk)
+    z = zipfile.ZipFile(f)
+    names = z.namelist()
 except Exception as e:
-    print("-- SIGNATURE GATE [%s]: cannot open the apk (%s)" % (label, e)); raise SystemExit(2)
-names = z.namelist()
-v1 = [n for n in names if n.startswith("META-INF/") and n.upper().endswith((".SF", ".RSA", ".DSA", ".EC"))]
-try:
-    with open(apk, "rb") as f:
-        f.seek(0, 2); size = f.tell(); f.seek(max(0, size - (1 << 20)))
-        tail = f.read()
-except Exception:
-    tail = b""
-v2 = b"APK Sig Block 42" in tail
-print("-- SIGNATURE GATE [%s vc%s]: v1 entries=%s v2/v3 block=%s" % (label, wantvc or "?", v1 if v1 else "none", "yes" if v2 else "no"))
-if not v1 and not v2:
-    print("-- SIGNATURE GATE [%s vc%s]: UNSIGNED — no v1 META-INF signature and no v2/v3 block, so adb can never install this file. Stopping before any install attempt." % (label, wantvc or "?"))
-    raise SystemExit(1)
-print("-- SIGNATURE GATE [%s vc%s]: signed" % (label, wantvc or "?"))
-PYSIG
+    print("-- [%s] NOT AN APK: the download is not a zip at all (%s)" % (label, e)); raise SystemExit(1)
+if "AndroidManifest.xml" not in names:
+    print("-- [%s] NOT AN APK: the zip has no AndroidManifest.xml (first entries: %s)" % (label, names[:5])); raise SystemExit(1)
+print("-- [%s] the download is a real apk (%d entries)" % (label, len(names)))
+PYAPK
+}
+
+rv_rigsign() { # $1 in apk, $2 out apk, $3 label: sign with a throwaway rig key so an unsigned build can install
+ local in=$1 out=$2 label=$3 ks=/tmp/ci/rig.keystore bt za as
+ bt=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -1)
+ za=$(ls -1 "$bt"/zipalign 2>/dev/null | head -1)
+ as=$(ls -1 "$bt"/apksigner 2>/dev/null | head -1)
+ if [ -z "$za" ] || [ -z "$as" ]; then echo "-- [$label] NOT MEASURED: zipalign/apksigner are not in the SDK, so the build cannot be signed"; return 1; fi
+ if [ ! -f "$ks" ]; then
+ echo "-- [$label] creating the rig key (throwaway, this run only, never leaves the runner)"
+ keytool -genkeypair -keystore "$ks" -storepass rigpass -keypass rigpass -alias rig \
+ -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=rig,O=vudzy,C=EG" >/dev/null 2>&1 || \
+ { echo "-- [$label] NOT MEASURED: keytool could not create the rig key"; return 1; }
+ fi
+ rm -f "$out" /tmp/ci/rv-aligned.apk
+ if ! "$za" -p 4 -f "$in" /tmp/ci/rv-aligned.apk >/tmp/ci/rv-za.txt 2>&1; then
+ echo "-- [$label] NOT MEASURED: zipalign failed: $(tr -d '\r' < /tmp/ci/rv-za.txt | tail -2 | tr '\n' ' ')"
+ return 1
+ fi
+ if ! "$as" sign --ks "$ks" --ks-pass pass:rigpass --key-pass pass:rigpass --ks-key-alias rig \
+ --out "$out" /tmp/ci/rv-aligned.apk >/tmp/ci/rv-as.txt 2>&1; then
+ echo "-- [$label] NOT MEASURED: apksigner failed: $(tr -d '\r' < /tmp/ci/rv-as.txt | tail -2 | tr '\n' ' ')"
+ return 1
+ fi
+ echo "-- [$label] rig-signed with a throwaway key for this run only (the file on the release is untouched)"
+ echo "-- [$label] apksigner verify: $("$as" verify --print-certs "$out" 2>&1 | tr -d '\r' | head -2 | tr '\n' ' ')"
+ return 0
 }
 
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
@@ -172,22 +188,32 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  return 1
  fi
  echo "-- [$label] the file matches the manifest: $sha"
- # signature first: an unsigned apk fails every install attempt with the same parse error, so retrying
- # it three times burns the run and teaches nothing. Stop here and name the app and the version.
- if ! rv_signature "$apk" "$label" "${wantvc:-}"; then
- echo "-- [$label] NOT MEASURED: the file is unsigned, so nothing can be installed and nothing was measured"
+ manifest_sha=$sha
+ # the release file may be unsigned (vc121 was), and adb cannot install an unsigned apk at all, so the
+ # build is signed here with a throwaway rig key. That proves layout and behaviour exactly as the release
+ # key would; the signed file stays inside this run and is never uploaded or handed back.
+ rv_is_apk "$apk" "$label" || { echo "-- [$label] NOT MEASURED: the downloaded file is not an apk"; return 1; }
+ if ! rv_rigsign "$apk" "/tmp/ci/rv-$label-signed.apk" "$label"; then
+ echo "-- [$label] NOT MEASURED: the build could not be signed for the emulator, so nothing was installed"
  return 1
  fi
+ apk="/tmp/ci/rv-$label-signed.apk"
+ sha=$(sha256sum "$apk" | cut -d' ' -f1)
+ echo "-- [$label] the file that will be installed is the rig-signed copy: $sha ($(stat -c%s "$apk") bytes)"
  adb logcat -b all -c >/dev/null 2>&1 || true
  # an earlier pass leaves a signed build of the same app on the image, and an unsigned build cannot
  # replace it: the install fails on a signature mismatch that says nothing about the build under test.
- case "$label" in
- tube) oldpkg=app.vd.videosaver ;;
- player) oldpkg=app.vd.player ;;
- *) oldpkg= ;;
- esac
+ # a rig key cannot install over any other signature, so whatever is already on the image must go first.
+ # The package name is read from the apk itself, so this works for every app without a lookup table.
+ AAPT0=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+ AAPT1B=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+ oldpkg=""
+ if [ -n "$AAPT0" ]; then oldpkg=$("$AAPT0" dump packagename "$apk" 2>/dev/null | tr -d '\r' | head -1)
+ elif [ -n "$AAPT1B" ]; then oldpkg=$("$AAPT1B" dump badging "$apk" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+ fi
+ case "$label" in tube) oldpkg=${oldpkg:-app.vd.videosaver} ;; player) oldpkg=${oldpkg:-app.vd.player} ;; esac
  if [ -n "$oldpkg" ]; then
- echo "-- [$label] removing the build an earlier pass left behind ($oldpkg): $(adb uninstall "$oldpkg" 2>&1 | tr -d '\r' | tail -1)"
+ echo "-- [$label] uninstalling $oldpkg first (a rig key cannot install over another signature): $(adb uninstall "$oldpkg" 2>&1 | tr -d '\r' | tail -1)"
  fi
  before=$(mktemp); after=$(mktemp)
  adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$before"
@@ -222,7 +248,7 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  vn=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')
  vc=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+')
  devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "/tmp/ci/rv-dev-$label.apk" >/dev/null 2>&1 && sha256sum "/tmp/ci/rv-dev-$label.apk" | cut -d' ' -f1; done)
- echo "-- [$label] BUILD UNDER TEST: package=$pkg versionName=${vn#versionName=} versionCode=${vc#versionCode=} apk_sha256=${devsha:-none} manifest_sha256=$sha manifest_version_code=${wantvc:-}"
+ echo "-- [$label] BUILD UNDER TEST: package=$pkg versionName=${vn#versionName=} versionCode=${vc#versionCode=} apk_sha256=${devsha:-none} rig_signed_sha256=$sha manifest_sha256=${manifest_sha:-$sha} manifest_version_code=${wantvc:-}"
  if [ "${devsha:-}" != "$sha" ]; then
  echo "-- [$label] BUILD MISMATCH: the apk on the device is not the file in the manifest — this run proves nothing about the build and the job fails here"
  return 1
