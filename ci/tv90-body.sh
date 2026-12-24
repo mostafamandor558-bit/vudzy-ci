@@ -68,6 +68,7 @@ run_tv90() {
  apk="$dir/tv90.apk"
  tx_fetch tv "$url" "$sha" "$size" "$apk" || return 1
  tx_install tv "$apk" "$pkg" "$vc" "$sha" || return 1
+ tx_screen
 
  echo '===== 3: the hero on the home screen ====='
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true

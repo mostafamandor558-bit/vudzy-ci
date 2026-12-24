@@ -5,7 +5,16 @@
 #
 # Nothing here fixes an app. The only writes are to the emulator and to /tmp/ci.
 
-TX_DENS=2.625   # the api33 pixel2 profile reports 420dpi, so 1dp = 2.625px
+source "$(dirname "${BASH_SOURCE[0]}")/player-body-v2.sh"
+
+TX_DENS=2.625   # the review profile reports 420dpi, so 1dp = 2.625px
+
+tx_screen() { # the AVD can boot at another size than the review profile: set it, and say so
+ adb shell wm size 1080x1920 >/dev/null 2>&1 || true
+ adb shell wm density 420 >/dev/null 2>&1 || true
+ sleep 3
+ echo "-- the screen this run works at: [$(adb shell wm size 2>/dev/null | tr -d '\r')] [$(adb shell wm density 2>/dev/null | tr -d '\r')]"
+}
 
 tx_sign() { # $1 = the file as delivered, $2 = where the installable copy goes
  local in=$1 out=$2 ks=/tmp/ci/harness.keystore za bt

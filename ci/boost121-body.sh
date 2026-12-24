@@ -30,6 +30,7 @@ run_boost121() {
  pkg=$(tx_pkg "$ins"); echo "-- the package the APK declares: ${pkg:-none}"
  [ -z "$pkg" ] && { echo '-- FAIL: the APK declares no package name'; return 1; }
  tx_install boost "$ins" "$pkg" "$vc" "$insha" || return 1
+ tx_screen
 
  echo '===== 6: first launch ====='
  adb logcat -b all -c >/dev/null 2>&1 || true

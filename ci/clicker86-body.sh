@@ -29,6 +29,7 @@ run_clicker86() {
  pkg=$(tx_pkg "$ins"); echo "-- the package the APK declares: ${pkg:-none}"
  [ -z "$pkg" ] && { echo '-- FAIL: the APK declares no package name'; return 1; }
  tx_install clicker "$ins" "$pkg" "$vc" "$insha" || return 1
+ tx_screen
 
  echo '===== 6a and 4: first launch, which on a clean device is also the empty state ====='
  adb logcat -b all -c >/dev/null 2>&1 || true
