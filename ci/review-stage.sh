@@ -159,7 +159,18 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  fi
  before=$(mktemp); after=$(mktemp)
  adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$before"
- echo "-- [$label] install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -1)"
+ # A silent install is a failed install: adb sometimes returns nothing at all (a 62 MB APK on a cold
+ # emulator did exactly that on run 51618853678), so the output is captured in full, retried twice, and
+ # the device state is printed with it instead of a blank "install:" line.
+ local inst="" try
+ for try in 1 2 3; do
+ inst=$(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tr '\n' ' ' | head -c 400)
+ echo "-- [$label] install attempt $try: ${inst:-NO OUTPUT AT ALL FROM ADB}"
+ case "$inst" in *Success*) break ;; esac
+ [ "$try" = 3 ] && break
+ echo "-- [$label] the device before the retry: $(adb devices | tr -d '\r' | tr '\n' ' ') / free on /data: $(adb shell df -h /data 2>&1 | tr -d '\r' | tail -1)"
+ sleep 6
+ done
  adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$after"
  pkg=$(comm -13 "$before" "$after" | head -1)
  rm -f "$before" "$after"
