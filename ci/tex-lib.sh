@@ -87,6 +87,26 @@ tx_install() { # $1 = label, $2 = apk path, $3 = package, $4 = expected versionC
  echo "-- [$label] the device is running exactly the copy this run installed"
 }
 
+tx_dump() { # $1 = label: write $OUT/ui/$1.xml, retrying, and say plainly why when it fails
+ local label=$1 i=0 err out
+ out="${OUT:-/tmp/ci}/ui/$1.xml"
+ mkdir -p "${OUT:-/tmp/ci}/ui"
+ rm -f "$out"
+ while [ "$i" -lt 6 ]; do
+ err=$(adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
+ adb shell cat /sdcard/ui.xml > "$out" 2>/dev/null || true
+ if [ -s "$out" ] && grep -q 'hierarchy' "$out"; then return 0; fi
+ i=$((i + 1))
+ echo "-- the dump on $label did not come back (try $i of 6): [$err]"
+ sleep 2
+ done
+ adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
+ if [ -s "$out" ] && grep -q 'hierarchy' "$out"; then echo "-- the dump on $label came back through exec-out after 6 tries"; return 0; fi
+ echo "-- DUMP FAILED on $label: the screen returned no accessibility tree, so nothing on it can be measured"
+ rm -f "$out"
+ return 1
+}
+
 tx_nodes() { # $1 = dump label: every labelled node with bounds in px and height in dp
  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${TX_DENS:-2.625}" <<'PYA'
 import sys, re, xml.etree.ElementTree as ET
@@ -113,12 +133,12 @@ PYA
 }
 
 tx_find() { # $1 = regex -> "x|y|label" of the LOWEST clickable match, else nothing
- adb shell uiautomator dump /sdcard/tx.xml >/dev/null 2>&1 || true
- adb shell cat /sdcard/tx.xml 2>/dev/null | tr -d '\r' | python3 -c '
+ tx_dump __find >/dev/null 2>&1 || return 0
+ python3 - "${OUT:-/tmp/ci}/ui/__find.xml" "$1" <<'PYF'
 import sys, re, xml.etree.ElementTree as ET
-pat = re.compile(sys.argv[1], re.I)
+pat = re.compile(sys.argv[2], re.I)
 try:
-    root = ET.fromstring(sys.stdin.read())
+    root = ET.parse(sys.argv[1]).getroot()
 except Exception:
     raise SystemExit(0)
 c = []
@@ -137,7 +157,7 @@ if not c:
 c.sort(key=lambda x: (-x[0], -x[1]))
 w = c[0]
 print("%d|%d|%s" % ((w[2] + w[3]) // 2, (w[1] + w[4]) // 2, w[5][:44]))
-' "$1"
+PYF
 }
 
 tx_tap() { # $1 = regex: taps the lowest clickable node whose text or description matches
@@ -151,7 +171,9 @@ tx_tap() { # $1 = regex: taps the lowest clickable node whose text or descriptio
 }
 
 tx_shot() { # $1 = label: capture the picture, dump the screen, say what it holds, print the picture
- capture "$1" >/dev/null 2>&1 || true
+ shot "$1" >/dev/null 2>&1 || true
+ tx_dump "$1" || true
+ logdump "$1" >/dev/null 2>&1 || true
  echo "-- [$1] the screen says: $(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1100)"
  echo "-- [$1] the window on top: $(pr_focus)"
  echo "-- [$1] crashes: $(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -3 | tr '\n' '|' | head -c 300)"
@@ -190,4 +212,50 @@ tx_pkg() { # $1 = apk path: the package name the file itself declares, not a gue
  if [ -n "$aapt" ]; then "$aapt" dump packagename "$1" 2>/dev/null | tr -d '\r' | head -1; return 0; fi
  if [ -n "$aapt1" ]; then "$aapt1" dump badging "$1" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1; return 0; fi
  return 1
+}
+
+tx_bar() { # $1 = dump label, $2... = the nav labels to find: where each label sits and the bar container
+ local label=$1; shift
+ local labels=""
+ for l in "$@"; do labels="$labels '$l'"; done
+ python3 - "${OUT:-/tmp/ci}/ui/$label.xml" "${TX_DENS:-2.625}" "$@" <<'PYB'
+import sys, re, xml.etree.ElementTree as ET
+D = float(sys.argv[2]); want = tuple(sys.argv[3:])
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('   dump unreadable: %s' % sys.argv[1]); raise SystemExit(0)
+parent = {c: p for p in root.iter('node') for c in p}
+found = []
+for n in root.iter('node'):
+    lab = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    if not lab:
+        continue
+    for w in want:
+        if lab.startswith(w):
+            m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+            if m:
+                found.append((w, [int(v) for v in m.groups()], n))
+if not found:
+    print('   none of the nav labels %s is on this screen' % (want,)); raise SystemExit(0)
+for w, b, n in found:
+    print('   nav label \u00ab%s\u00bb bounds=%d,%d,%d,%d top=%dpx=%.1fdp height=%dpx=%.1fdp centre=%.1fpx=%.1fdp' % (
+        w, b[0], b[1], b[2], b[3], b[1], b[1] / D, b[3] - b[1], (b[3] - b[1]) / D, (b[1] + b[3]) / 2, (b[1] + b[3]) / 2 / D))
+if len(found) >= 2:
+    l = min(f[1][0] for f in found); tp = min(f[1][1] for f in found)
+    r = max(f[1][2] for f in found); bo = max(f[1][3] for f in found)
+    n = found[0][2]
+    while n in parent:
+        n = parent[n]
+        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+        if not m:
+            break
+        pl, pt, pr, pb = [int(v) for v in m.groups()]
+        if pl <= l and pt <= tp and pr >= r and pb >= bo:
+            print('   bar container bounds=%d,%d,%d,%d height=%dpx=%.1fdp' % (pl, pt, pr, pb, pb - pt, (pb - pt) / D))
+            print('   label top minus container top = %dpx = %.1fdp' % (tp - pt, (tp - pt) / D))
+            print('   label centre minus container top = %.1fpx = %.1fdp' % ((tp + bo) / 2 - pt, ((tp + bo) / 2 - pt) / D))
+            print('   label bottom minus container top = %.1fpx = %.1fdp' % (bo - pt, (bo - pt) / D))
+            break
+PYB
 }
