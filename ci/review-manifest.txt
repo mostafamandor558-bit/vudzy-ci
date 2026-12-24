@@ -1,1 +1,1 @@
-player|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/player-vc282/Player-1.27.21-vc282-x86_64-unsigned.apk|452cd3babf67449d910f30432d2ff41fa418ff7c7063a249bb19a9e3e7436d7d|14109873|282
+tube|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/tube-vc121/VudzyTube-5.12.22-vc121-x86_64-unsigned.apk|a33806a05174b75c97d124a4aa75ce2badb02b4cc1864f58882035c03fdb8afa|62429761|121
