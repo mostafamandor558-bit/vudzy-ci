@@ -89,13 +89,22 @@ tb_scroll_to() { # $1 = regex that must appear in the dump
   echo "-- never appeared: $1"; return 1
 }
 
-tb_partial() { # prints "size<TAB>path" for the biggest candidate download file, or "0<TAB>none"
-  tb_su sh -c "find /sdcard/Download /sdcard/Movies /data/data/$TB_PKG -type f \( -name '*buck*' -o -name '*.part' -o -name '*.mp4' -o -name '*.download' \) -printf '%s %p\n' 2>/dev/null" \
-    | sort -rn | head -1 | awk '{print ($1=="" ? 0 : $1)"\t"($2=="" ? "none" : $2)}'
+tb_partial() { # prints "size<TAB>path" for the biggest candidate download, from a plain ls
+  adb shell ls -l /sdcard/Download /sdcard/Movies 2>/dev/null | tr -d '\r' | python3 -c "
+import sys, re
+best = (0, 'none')
+for line in sys.stdin:
+    m = re.match(r'-\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\S+\s+\S+\s+(.+)$', line.strip())
+    if not m: continue
+    size, path = int(m.group(1)), m.group(2).strip()
+    if path in ('.', '..') or path.endswith('/'): continue
+    if size > best[0]: best = (size, path)
+print('%d\t%s' % best)
+"
 }
 
-tb_allfiles() { # every file the download could be writing, biggest first
-  tb_su sh -c "find /sdcard/Download /sdcard/Movies /data/data/$TB_PKG -type f \( -name '*buck*' -o -name '*.part' -o -name '*.mp4' \) -printf '%s %p\n' 2>/dev/null" | sort -rn | head -6 | tr '\n' ' '
+tb_allfiles() { # every file in the two download folders, biggest first
+  adb shell ls -l /sdcard/Download /sdcard/Movies 2>/dev/null | tr -d '\r' | awk '$5 ~ /^[0-9]+$/ && $NF !~ /:$/ {print $5" "$NF}' | sort -rn | head -6 | tr '\n' ' '
 }
 
 tb_mapkeys() { # the range map itself: every pref line that carries the v2|total|sha256 key
@@ -136,10 +145,13 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
 
   # ---------------- A. the settings engine row ----------------
   say "tube A: Settings -> Download settings -> the engine row"
-  tap_exact "الإعدادات" >/dev/null 2>&1 || tap_exact "Settings" >/dev/null 2>&1 || true
+  tap_any_text "الإعدادات" "Settings" >/dev/null 2>&1 || tap_exact "الإعدادات" >/dev/null 2>&1 || true
   sleep 4
   capture tb-02-settings
   echo "-- the settings list: $(tb_texts tb-02-settings)"
+  if tb_texts tb-02-settings | grep -qE 'اقتراحات رائجة|Dailymotion|إضافة موقع'; then
+    echo "-- NOT MEASURED: Settings was never opened (the screen is still the home grid of sites), so the engine row was not looked at"
+  fi
   tap_exact "إعدادات التحميل" >/dev/null 2>&1 || tap_exact "Download settings" >/dev/null 2>&1 || true
   sleep 4
   tb_scroll_to "محرك|Engine" >/dev/null 2>&1 || true
@@ -164,9 +176,20 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
   capture tb-04-browser
   echo "-- the browser before the link: $(tb_texts tb-04-browser)"
   tb_go "$TB_URL" || { echo "-- FAIL tube: no address field, so the download was never started"; FAILED_STEPS=$((FAILED_STEPS + 1)); return 1; }
+  sleep 6
+  capture tb-05-sheet
+  echo "-- the sheet for a direct file link: $(tb_texts tb-05-sheet)"
+  # a direct mp4 gets a sheet, not an automatic download: «تحميل سريع» is the control that starts the
+  # transfer, and run 51625216499 stopped before pressing it.
+  if tap_any_text "تحميل سريع" "Fast download" >/dev/null 2>&1; then
+    echo "-- pressed «تحميل سريع» on the sheet"
+  else
+    tap_any_text "رابط ملف مباشر" "Direct file" "تحميل" "Download" >/dev/null 2>&1 || true
+    echo "-- no «تحميل سريع» on the sheet; pressed the first download control instead"
+  fi
   sleep 5
   capture tb-05-started
-  echo "-- 5s after the link: $(tb_texts tb-05-started)"
+  echo "-- 5s after pressing download: $(tb_texts tb-05-started)"
   # kill as soon as the file on disk is big enough that a restart from zero is unmistakable
   for i in $(seq 1 20); do
     size=$(tb_partial | cut -f1); path=$(tb_partial | cut -f2)
