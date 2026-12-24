@@ -89,13 +89,55 @@ rv_crashes() { # $1 = package
  adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE "FATAL EXCEPTION|ANR in |$1.*(Exception|Error:)" | tail -4 | tr '\n' '|' | head -c 500
 }
 
+rv_fetch() { # $1 url, $2 dest: anonymous first, then the checkout token, so a private release is still fetchable
+ local url=$1 dest=$2 code
+ code=$(curl -sL -o "$dest" -w '%{http_code}' "$url" 2>/dev/null || echo 000)
+ if [ "$code" = "200" ]; then echo "-- fetch: anonymous http $code"; return 0; fi
+ echo "-- fetch: anonymous http $code — retrying with the checkout token (a private release needs it)"
+ python3 - "$url" "$dest" <<'PYFETCH'
+import json, os, re, sys, urllib.request
+url, dest = sys.argv[1], sys.argv[2]
+tok = os.environ.get("GH_TOKEN") or ""
+m = re.match(r"https://github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)$", url)
+if not tok:
+    print("-- fetch: no token in the environment"); raise SystemExit(1)
+if not m:
+    print("-- fetch: not a release url, so the token route does not apply"); raise SystemExit(1)
+owner, repo, tag, name = m.groups()
+h = {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}
+try:
+    req = urllib.request.Request("https://api.github.com/repos/%s/%s/releases/tags/%s" % (owner, repo, tag), headers=h)
+    rel = json.load(urllib.request.urlopen(req, timeout=60))
+except Exception as e:
+    print("-- fetch: the release %s is not readable with this token (%s)" % (tag, e)); raise SystemExit(1)
+aid = None
+for a in rel.get("assets", []):
+    if a.get("name") == name:
+        aid = a["id"]
+if not aid:
+    print("-- fetch: release %s has no asset named %s" % (tag, name)); raise SystemExit(1)
+h2 = {"Authorization": "Bearer " + tok, "Accept": "application/octet-stream"}
+try:
+    req2 = urllib.request.Request("https://api.github.com/repos/%s/%s/releases/assets/%d" % (owner, repo, aid), headers=h2)
+    with urllib.request.urlopen(req2, timeout=900) as r, open(dest, "wb") as f:
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+except Exception as e:
+    print("-- fetch: the asset download failed with the token (%s)" % e); raise SystemExit(1)
+print("-- fetch: token route ok, %d bytes" % os.path.getsize(dest))
+PYFETCH
+}
+
 rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCode
  local label=$1 url=$2 sha=$3 size=$4 wantvc=${5:-}
  local apk="/tmp/ci/rv-$label.apk" got sz pkg before after vn vc devsha pick lab cx cy t1 t2 fgnow pick0 lab0 x0 y0
  say "review[$label]: fetch $url"
  rm -f "$apk"
  echo "-- [$label] downloading the public asset (no token)"
- curl -sL -o "$apk" "$url"
+ rv_fetch "$url" "$apk" || true
  sz=$(stat -c%s "$apk" 2>/dev/null || echo 0)
  got=$(sha256sum "$apk" 2>/dev/null | cut -d' ' -f1)
  echo "-- [$label] download -> $sz bytes sha256=${got:-none} (expected $size bytes, $sha)"
@@ -105,6 +147,16 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  fi
  echo "-- [$label] the file matches the manifest: $sha"
  adb logcat -b all -c >/dev/null 2>&1 || true
+ # an earlier pass leaves a signed build of the same app on the image, and an unsigned build cannot
+ # replace it: the install fails on a signature mismatch that says nothing about the build under test.
+ case "$label" in
+ tube) oldpkg=app.vd.videosaver ;;
+ player) oldpkg=app.vd.player ;;
+ *) oldpkg= ;;
+ esac
+ if [ -n "$oldpkg" ]; then
+ echo "-- [$label] removing the build an earlier pass left behind ($oldpkg): $(adb uninstall "$oldpkg" 2>&1 | tr -d '\r' | tail -1)"
+ fi
  before=$(mktemp); after=$(mktemp)
  adb shell pm list packages -3 2>/dev/null | tr -d '\r' | sed 's/^package://' | sort > "$before"
  echo "-- [$label] install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -1)"
@@ -172,6 +224,16 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
  echo "-- [$label] app force-stopped"
  return 0
  fi
+ if [ "$label" = tube ]; then
+ if ! run_tube121 "$pkg"; then
+ adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+ echo "-- [$label] a tube stage did not produce a verdict; the job fails"
+ return 1
+ fi
+ adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+ echo "-- [$label] app force-stopped"
+ return 0
+ fi
  pick=$(rv_pick)
  lab=${pick%%$'\t'*}; cx=$(printf '%s' "$pick" | cut -f2); cy=$(printf '%s' "$pick" | cut -f3)
  if [ -z "$pick" ]; then
@@ -220,6 +282,7 @@ run_review() {
  if [ -f ci/scores83-body.sh ] && grep -q '^scores|' ci/review-manifest.txt 2>/dev/null; then
  source ci/scores83-body.sh; run_scores83; return $?
  fi
+ if [ -f ci/tube-body.sh ]; then source ci/tube-body.sh; fi
  source ci/player-review.sh
  if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
  say "review round: $(grep -c . ci/review-manifest.txt) build(s) named in ci/review-manifest.txt"
@@ -243,4 +306,3 @@ run_review() {
  fi
  return 0
 }
-
