@@ -34,55 +34,54 @@ print(' / '.join(seen)[:1200])
 
 rv_nodes() { # text|desc|bounds for every node that carries a label, so a dead tap is visible
  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
- adb shell cat /sdcard/ui.xml 2>/dev/null | tr -d '\r' | python3 -c "
-import sys, xml.etree.ElementTree as ET
-try:
- root = ET.fromstring(sys.stdin.read())
-except Exception:
- raise SystemExit(0)
-out = []
-for n in root.iter('node'):
- tx = (n.get('text') or '')[:30]
- de = (n.get('content-desc') or '')[:30]
- if tx or de:
- out.append('%s|%s|%s' % (tx, de, n.get('bounds', '')))
-print(' ;; '.join(out[:45]))
-"
+ adb shell cat /sdcard/ui.xml 2>/dev/null | tr -d '\r' | grep -o '<node[^>]*>' | awk '
+ {
+  tag = $0
+  tx = ""
+  de = ""
+  if (match(tag, /text="[^"]*"/)) tx = substr(tag, RSTART + 6, RLENGTH - 7)
+  if (match(tag, /content-desc="[^"]*"/)) de = substr(tag, RSTART + 14, RLENGTH - 15)
+  if (tx == "" && de == "") next
+  if (length(tx) > 30) tx = substr(tx, 1, 30)
+  if (length(de) > 30) de = substr(de, 1, 30)
+  b = ""
+  if (match(tag, /bounds="[^"]*"/)) b = substr(tag, RSTART + 8, RLENGTH - 9)
+  printf "%s|%s|%s ;; ", tx, de, b
+  c++
+  if (c >= 45) exit
+ }'
 }
 
-rv_pick() { # prints 'label x y' for the best label-bearing tap target, or nothing
+rv_pick() { # prints 'label<TAB>x<TAB>y' for the best label-bearing tap target, or nothing
  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
- adb shell cat /sdcard/ui.xml 2>/dev/null | tr -d '\r' | python3 -c "
-import re, sys, xml.etree.ElementTree as ET
-try:
- root = ET.fromstring(sys.stdin.read())
-except Exception:
- raise SystemExit(0)
-RISK = ('شراء', 'اشتراك', 'حذف', 'مسح', 'إلغاء', 'تفعيل', 'تسجيل الخروج', 'خروج', 'حظر',
- 'buy', 'subscribe', 'purchase', 'delete', 'uninstall', 'sign out', 'logout', 'remove')
-cands = []
-for n in root.iter('node'):
- t = (n.get('text') or '').strip()
- d = (n.get('content-desc') or '').strip()
- lab = t or d
- if not lab or len(lab) > 40:
- continue
- low = lab.lower()
- if any(r in low for r in RISK):
- continue
- m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds', ''))
- if not m:
- continue
- x1, y1, x2, y2 = map(int, m.groups())
- w, h = x2 - x1, y2 - y1
- if w < 80 or h < 50:
- continue
- clickable = n.get('clickable') == 'true'
- cands.append((1 if clickable else 0, w * h, lab, (x1 + x2) // 2, (y1 + y2) // 2))
-cands.sort(reverse=True)
-for _c, area, lab, cx, cy in cands[:1]:
- print('%s\t%d\t%d' % (lab.replace('\t', ' '), cx, cy))
-"
+ adb shell cat /sdcard/ui.xml 2>/dev/null | tr -d '\r' | grep -o '<node[^>]*>' | awk '
+ {
+  tag = $0
+  t = ""
+  d = ""
+  if (match(tag, /text="[^"]*"/)) t = substr(tag, RSTART + 6, RLENGTH - 7)
+  if (match(tag, /content-desc="[^"]*"/)) d = substr(tag, RSTART + 14, RLENGTH - 15)
+  lab = t
+  if (lab == "") lab = d
+  if (lab == "" || length(lab) > 40) next
+  low = tolower(lab)
+  if (low ~ /شراء|اشتراك|حذف|مسح|إلغاء|تفعيل|تسجيل الخروج|خروج|حظر|buy|subscribe|purchase|delete|uninstall|sign out|logout|remove/) next
+  if (!match(tag, /bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"/)) next
+  b = substr(tag, RSTART + 9, RLENGTH - 10)
+  gsub(/[][,]/, " ", b)
+  split(b, a, " ")
+  bw = a[3] - a[1]
+  bh = a[4] - a[2]
+  if (bw < 80 || bh < 50) next
+  cl = 0
+  if (tag ~ /clickable="true"/) cl = 1
+  score = cl * 100000000 + bw * bh
+  if (score > best) {
+   best = score
+   out = lab "\t" int((a[1] + a[3]) / 2) "\t" int((a[2] + a[4]) / 2)
+  }
+ }
+ END { if (best > 0) print out }'
 }
 
 rv_crashes() { # $1 = package
