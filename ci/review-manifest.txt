@@ -1,1 +1,1 @@
-tv|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/tv-vc98/vudzy-tv-1.0.98-vc98.apk|96c7f51730b3075cedf7fbbb5a483340187bb3c32b7879ecfa4ed0beeaba505f|392899|98
+tv|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/tv-vc99/vudzy-tv-1.0.99-vc99.apk|ce5d2e9ce49fc688b561b91969f0dd214d1c192672bdf24328bbab98a18c4ef7|392899|99
