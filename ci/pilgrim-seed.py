@@ -164,6 +164,12 @@ def main():
         payload.update({'counts_before': before, 'counts_after': after, 'report': report})
     payload['counts'] = counts(con)
     payload['rows'] = {t: rows(con, t) for t in tables(con)}
+    try:
+        con.execute('pragma wal_checkpoint(TRUNCATE)')
+        con.commit()
+        print('the write-ahead log was checkpointed into the database file, so the copy that goes back holds every row')
+    except Exception as e:
+        print('the write-ahead log could not be checkpointed: %s' % e)
     open(out, 'w').write(json.dumps(payload, ensure_ascii=False, indent=1, default=str))
     print('SEED/DUMP %s: tables=%d counts=%s' % (mode, len(payload['counts']), json.dumps(payload['counts'])))
     for e in payload.get('report', {}).get('errors', []):

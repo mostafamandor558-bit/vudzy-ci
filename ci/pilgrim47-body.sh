@@ -25,9 +25,13 @@ pl_dbfile() { # $1 = package: the name of the database file inside the app's dat
 }
 
 pl_pull() { # $1 = package, $2 = db file name, $3 = destination on the runner
- adb pull "/data/data/$1/databases/$2" "$3" >/dev/null 2>&1 && return 0
- adb shell "run-as $1 cat databases/$2" > "$3" 2>/dev/null
- [ -s "$3" ]
+ local pkg=$1 db=$2 out=$3
+ rm -f "$out" "$out-wal" "$out-shm"
+ adb pull "/data/data/$pkg/databases/$db" "$out" >/dev/null 2>&1 || adb shell "run-as $pkg cat databases/$db" > "$out" 2>/dev/null
+ adb pull "/data/data/$pkg/databases/$db-wal" "$out-wal" >/dev/null 2>&1 || adb shell "run-as $pkg cat databases/$db-wal" > "$out-wal" 2>/dev/null
+ adb pull "/data/data/$pkg/databases/$db-shm" "$out-shm" >/dev/null 2>&1 || adb shell "run-as $pkg cat databases/$db-shm" > "$out-shm" 2>/dev/null
+ echo "-- pulled [$(stat -c %s "$out" 2>/dev/null || echo 0)] bytes of database, [$(stat -c %s "$out-wal" 2>/dev/null || echo 0)] bytes of write-ahead log, [$(stat -c %s "$out-shm" 2>/dev/null || echo 0)] bytes of shared memory"
+ [ -s "$out" ]
 }
 
 pl_push() { # $1 = package, $2 = db file name, $3 = the file to install
@@ -97,11 +101,15 @@ run_pilgrim47() {
  adb root >/dev/null 2>&1 || true
  sleep 3
  adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
- sleep 16
+ sleep 28
  echo "-- the window after the first launch: $(pr_focus)"
  echo '===== the update alarm the old build registers ====='
  tx_alarm "$pkg" || true
  tx_shot pl-39-first
+ echo '-- the labels the old build puts on its first screen:'
+ tx_nodes pl-39-first
+ echo '-- every tap target the old build offers, so the next round can find its lists:'
+ tx_nodes pl-39-first | grep -a 'C$' | head -20
  echo '-- the first screen of the old build:'
  tx_nodes pl-39-first
  echo "-- any count on this screen: [$(br_all pl-39-first 2>/dev/null | tr -s ' \n' ' ' | head -c 400)]"
@@ -144,6 +152,22 @@ PYS
  echo '===== the update alarm the upgraded build registers ====='
  tx_alarm "$pkg" || true
  tx_shot pl-47-first
+ echo '-- the labels the upgraded build puts on its first screen:'
+ tx_nodes pl-47-first
+ echo '===== the app own database-upgrade dialog ====='
+ if tx_dump pl-47-dialog; then
+  if grep -qa 'ترقية قاعدة البيانات' "${OUT:-/tmp/ci}/ui/pl-47-dialog.xml"; then
+   echo '-- the app asks to upgrade its database: answering it the way the owner would'
+   tx_tap '^تمام، كمّل$|^تمّام، كمّل$' >/dev/null 2>&1 || tx_tap 'تمام' >/dev/null 2>&1 || true
+   sleep 12
+   tx_shot pl-47-migrated
+   echo '-- after answering the upgrade dialog:'
+   tx_nodes pl-47-migrated
+   echo "-- the crashes after the migration: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -4 | tr '\n' '|' | head -c 400)]"
+  else
+   echo '-- no database-upgrade dialog on this screen'
+  fi
+ fi
  echo '-- the first screen of the upgraded app:'
  tx_nodes pl-47-first
  echo "-- the crashes on the upgraded launch: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -4 | tr '\n' '|' | head -c 400)]"

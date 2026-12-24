@@ -93,7 +93,7 @@ tx_dump() { # $1 = label: write $OUT/ui/$1.xml from a FRESH dump, and say what i
  mkdir -p "${OUT:-/tmp/ci}/ui"
  rm -f "$out"
  while [ "$i" -lt 5 ]; do
-  timeout 25 adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,$p' > "$out" || true
+  timeout 25 adb exec-out uiautomator dump /dev/tty 2>/dev/null | sed -n '/<?xml/,/<\/hierarchy>/p' > "$out" || true
   if ! grep -q '<hierarchy' "$out" 2>/dev/null; then
    adb shell rm -f /sdcard/ui.xml >/dev/null 2>&1 || true
    err=$(timeout 25 adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tr -d '\r' | tr '\n' ' ')
