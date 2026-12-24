@@ -1,0 +1,98 @@
+name: mx-player-api30
+
+# MX Player ships arm64-v8a/armeabi-v7a libraries only. On an x86_64 host the way to run that is the
+# ARM translation inside the Google APIs system images (Android 11 / API 30 and later), which is why
+# this job uses an x86_64 API 30 google_apis AVD instead of an arm64 image.
+# A third-party APK runs here, so the job holds no secrets and no repository credentials.
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: API level of the x86_64 google_apis image
+        required: false
+        default: '30'
+
+permissions: {}
+
+concurrency:
+  group: emulator-review
+  cancel-in-progress: false
+
+jobs:
+  emulator-api30:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prove the job holds no token
+        run: |
+          set -u
+          env | grep -iE '^(GH_TOKEN|VUDZY_RW_TOKEN|GITHUB_TOKEN)=' || echo "no token variables in the environment"
+          if git config --get-regexp 'http\..*extraheader' >/dev/null 2>&1; then echo "::error::the checkout left credentials in git config"; exit 1; fi
+          echo "no credentials in git config"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          for p in /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk; do
+            [ -d "$p" ] && sudo rm -rf --one-file-system "$p" && echo "removed $p"
+          done
+          df -h /
+
+      - name: Cache the AVD
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api30-x86_64-mx
+
+      - name: Create the AVD snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+          disable-animations: false
+          emulator-boot-timeout: 1200
+          script: echo "AVD snapshot created"
+
+      - name: MX Player captures on API 30
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
+          disable-animations: true
+          emulator-boot-timeout: 1200
+          script: |
+            bash -c 'adb shell wm size 1080x1920; adb shell wm density 420; sleep 2; GOT=$(adb shell wm size | tr -d "\r" | grep -oE "[0-9]+x[0-9]+" | tail -1); DEN=$(adb shell wm density | tr -d "\r" | grep -oE "[0-9]+" | tail -1); echo "resolution gate: wm size=$GOT density=$DEN"; echo "abi: $(adb shell getprop ro.product.cpu.abilist | tr -d "\r")"; if [ "$GOT" != "1080x1920" ]; then echo "::error::the emulator is $GOT, not 1080x1920"; exit 1; fi; if [ "$DEN" != "420" ]; then echo "::error::the emulator is at ${DEN}dpi, not 420"; exit 1; fi; bash ci/mx-only.sh'
+
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: mx-api30-evidence
+          path: |
+            /tmp/ci/shots
+            /tmp/ci/ui
+          retention-days: 1
+          if-no-files-found: warn
