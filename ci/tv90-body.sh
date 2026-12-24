@@ -26,6 +26,40 @@ tv_tap_any() { # $1... = patterns to try in order; the first that finds somethin
  return 1
 }
 
+tx_clickables() { # $1 = dump label: every clickable node, labelled or not
+ python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${TX_DENS:-2.625}" <<'PYB'
+import sys, re, xml.etree.ElementTree as ET
+D = float(sys.argv[2])
+raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+i = raw.find('<?xml')
+if i < 0:
+    i = raw.find('<hierarchy')
+j = raw.find('</hierarchy>')
+if j > i >= 0:
+    raw = raw[i:j + len('</hierarchy>')]
+try:
+    root = ET.fromstring(raw)
+except Exception as e:
+    print('   clickables unreadable: %s' % e); raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    if n.get('clickable') != 'true':
+        continue
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if not m:
+        continue
+    l, t, r, b = [int(v) for v in m.groups()]
+    tx = (n.get('text') or '').strip()
+    de = (n.get('content-desc') or '').strip()
+    out.append((t, '   clickable %s |%d,%d,%d,%d| %dx%d px = %.1fx%.1f dp  text=%r desc=%r'
+                % ((n.get('class') or '').split('.')[-1], l, t, r, b, r - l, b - t,
+                   (r - l) / D, (b - t) / D, tx[:30], de[:40])))
+for _, line in sorted(out):
+    print(line)
+print('   (%d clickable nodes)' % len(out))
+PYB
+}
+
 tx_prefs() { # $1 = a tag for the moment this was taken
  local tag=${1:-snap}
  echo "-- prefs [$tag]: the app's own store, read straight off the device"
@@ -198,6 +232,7 @@ run_tv90() {
    fi
   done
   tx_prefs after-back-home
+  tx_clickables tv-home-after
   tx_shot tv-home-after
   tx_nodes tv-home-after || true
   echo '-- the hero capture: home after one title was opened, which is the only state the hero draws in'
@@ -209,6 +244,8 @@ run_tv90() {
   echo '-- 6: back into a title, last, to see whether playback opens at all'
   if tv_tap_any '^بحث$|^Search$'; then
    sleep 4
+   adb shell 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do input keyevent 67; done' >/dev/null 2>&1 || true
+   sleep 1
    adb shell input text "friends" >/dev/null 2>&1 || true
    sleep 7
    tv_first_card 340 40 400 >/dev/null 2>&1 || true
