@@ -1,1 +1,1 @@
-browser|https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/browser-vc39/vudzy-browser-1.0.38-vc39-signed.apk|0291958cdaa277fc157f8d1d1f7670ef390eaa40ae7058952785fea6235134dd|76974131|39
+tv|https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/tv-vc90-review/vudzy-tv-1.0.90-vc90-10b4ab81.apk|9cc358d3b3062022a0d9c0404b96dbaaa23f62a9ef1cb17a4319be4cc821f0c9|413379|90
