@@ -158,8 +158,11 @@ PYS
  if tx_dump pl-47-dialog; then
   if grep -qa 'ترقية قاعدة البيانات' "${OUT:-/tmp/ci}/ui/pl-47-dialog.xml"; then
    echo '-- the app asks to upgrade its database: answering it the way the owner would'
-   tx_tap '^تمام، كمّل$|^تمّام، كمّل$' >/dev/null 2>&1 || tx_tap 'تمام' >/dev/null 2>&1 || true
-   sleep 12
+   if ! tx_tap 'تمام، كمّل|تمّام، كمّل|^تمام$'; then
+    echo '-- the button could not be found by its label; tapping the right-hand button where the captured layout puts it'
+    adb shell input tap 880 1196 >/dev/null 2>&1 || true
+   fi
+   sleep 14
    tx_shot pl-47-migrated
    echo '-- after answering the upgrade dialog:'
    tx_nodes pl-47-migrated

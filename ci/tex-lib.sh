@@ -109,7 +109,8 @@ tx_dump() { # $1 = label: write $OUT/ui/$1.xml from a FRESH dump, and say what i
    grep -q '<hierarchy' "$out" 2>/dev/null || echo "-- the dump on $label did not come back (try $((i + 1)) of 5): [$err]"
   fi
   if grep -q '<hierarchy' "$out" 2>/dev/null; then
-   nodes=$(grep -c '<node ' "$out" 2>/dev/null || true)
+   awk '/<[?]xml/{p=1} p{print} /<\/hierarchy>/{if(p) exit}' "$out" > "$out.tmp" 2>/dev/null && mv "$out.tmp" "$out"
+   nodes=$(grep -o '<node ' "$out" 2>/dev/null | wc -l)
    labels=$(grep -o 'text="[^"]*"' "$out" 2>/dev/null | grep -vc 'text=""' || true)
    echo "-- dump $label: ${nodes:-0} nodes, ${labels:-0} with text, root $(grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' "$out" | head -1)"
    echo "-- dump $label first labels: $(grep -o 'text="[^"]*"' "$out" | grep -v 'text=""' | head -3 | tr '\n' ' ')"
