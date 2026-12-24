@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Shared steps for a TEXTURE review round: take the build named on a manifest line, sign it with a
+# throwaway debug key when the builder delivered it unsigned, prove the device is running exactly the
+# file this run installed, and capture named screens with their node bounds next to them.
+#
+# Nothing here fixes an app. The only writes are to the emulator and to /tmp/ci.
+
+TX_DENS=2.625   # the api33 pixel2 profile reports 420dpi, so 1dp = 2.625px
+
+tx_sign() { # $1 = the file as delivered, $2 = where the installable copy goes
+ local in=$1 out=$2 ks=/tmp/ci/harness.keystore za bt
+ bt=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+ za=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+ [ -z "$bt" ] && { echo '-- FAIL: apksigner is not in the SDK on this runner'; return 1; }
+ if [ ! -f "$ks" ]; then
+ keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias androiddebugkey \
+ -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1 \
+ || { echo '-- FAIL: the throwaway key could not be made'; return 1; }
+ echo '-- a throwaway debug key was made on the runner, for this install only'
+ fi
+ echo "-- zipalign: [$("$za" -p 4 -f "$in" /tmp/ci/tx-aligned.apk 2>&1 | tr -d '\r' | tail -1)]"
+ echo "-- apksigner: [$("$bt" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android --out "$out" /tmp/ci/tx-aligned.apk 2>&1 | tr -d '\r' | tail -2)]"
+ echo "-- the certificate on the installable copy: [$("$bt" verify --print-certs "$out" 2>&1 | tr -d '\r' | grep -m1 -i 'SHA-256 digest')]"
+ echo "-- the installable copy: $(stat -c %s "$out") bytes sha256=$(sha256sum "$out" | cut -d' ' -f1)"
+}
+
+tx_fetch() { # $1 = label, $2 = url, $3 = sha256 of the file as delivered, $4 = size, $5 = dest
+ local label=$1 url=$2 sha=$3 size=$4 out=$5
+ echo "APK: $url"
+ curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --retry-all-errors --max-time 900 -o "$out" "$url" \
+ || { echo "-- FAIL[$label]: the APK could not be downloaded"; return 1; }
+ echo "-- download: $(stat -c %s "$out") bytes sha256=$(sha256sum "$out" | cut -d' ' -f1) (expected $size / $sha)"
+ if [ "$(stat -c %s "$out")" != "$size" ] || [ "$(sha256sum "$out" | cut -d' ' -f1)" != "$sha" ]; then
+ echo "-- BUILD MISMATCH[$label]: the file is not the build the manifest names"; return 1
+ fi
+ echo "-- [$label] the delivered file matches the manifest"
+}
+
+tx_install() { # $1 = label, $2 = apk path, $3 = package, $4 = expected versionCode, $5 = sha of the installable copy
+ local label=$1 apk=$2 pkg=$3 wantvc=$4 sha=$5 dir=${OUT:-/tmp/ci} installed devsha vn
+ echo "-- [$label] what is installed before the wipe: [$(adb shell pm list packages "$pkg" 2>/dev/null | tr -d '\r' | tr '\n' ' ')]"
+ adb shell pm uninstall "$pkg" >/dev/null 2>&1 || true
+ adb shell pm clear "$pkg" >/dev/null 2>&1 || true
+ echo "-- [$label] install: $(adb install -r -g "$apk" 2>&1 | tr -d '\r' | tail -2)"
+ installed=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)
+ vn=$(adb shell dumpsys package "$pkg" 2>/dev/null | tr -d '\r' | grep -m1 -oE 'versionName=[^ ]+')
+ devsha=$(adb shell pm path "$pkg" 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | head -1 | while read -r p; do adb pull "$p" "$dir/dev-$label.apk" >/dev/null 2>&1 && sha256sum "$dir/dev-$label.apk" | cut -d' ' -f1; done)
+ echo "-- [$label] BUILD UNDER TEST: $pkg versionCode=${installed:-none} versionName=${vn#versionName=} apk_sha256=${devsha:-none} installed_copy_sha256=$sha manifest_version_code=$wantvc"
+ echo "-- [$label] the density the device reports: [$(adb shell wm density 2>/dev/null | tr -d '\r')]"
+ [ "$installed" != "$wantvc" ] && { echo "-- BUILD MISMATCH[$label]: the device is not running the versionCode the manifest names"; return 1; }
+ [ "${devsha:-}" != "$sha" ] && { echo "-- BUILD MISMATCH[$label]: the apk on the device is not the copy this run installed"; return 1; }
+ echo "-- [$label] the device is running exactly the copy this run installed"
+}
+
+tx_nodes() { # $1 = dump label: every labelled node with bounds in px and height in dp
+ python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${TX_DENS:-2.625}" <<'PYA'
+import sys, re, xml.etree.ElementTree as ET
+D = float(sys.argv[2])
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception as e:
+    print('   dump unreadable: %s' % e); raise SystemExit(0)
+rows = []
+for n in root.iter('node'):
+    tx = (n.get('text') or '').strip(); de = (n.get('content-desc') or '').strip()
+    if not (tx or de):
+        continue
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m:
+        continue
+    l, tp, r, b = [int(v) for v in m.groups()]
+    lab = tx[:70] + (('/' + de[:30]) if de and de != tx else '')
+    rows.append((tp, l, '   %s |%d,%d,%d,%d| h=%dpx=%.1fdp %s' % (
+        lab, l, tp, r, b, b - tp, (b - tp) / D, 'C' if n.get('clickable') == 'true' else '-')))
+for _, _, line in sorted(rows):
+    print(line)
+PYA
+}
+
+tx_find() { # $1 = regex -> "x|y|label" of the LOWEST clickable match, else nothing
+ adb shell uiautomator dump /sdcard/tx.xml >/dev/null 2>&1 || true
+ adb shell cat /sdcard/tx.xml 2>/dev/null | tr -d '\r' | python3 -c '
+import sys, re, xml.etree.ElementTree as ET
+pat = re.compile(sys.argv[1], re.I)
+try:
+    root = ET.fromstring(sys.stdin.read())
+except Exception:
+    raise SystemExit(0)
+c = []
+for n in root.iter("node"):
+    tx = (n.get("text") or "").strip(); de = (n.get("content-desc") or "").strip()
+    lab = tx or de
+    if not lab or not pat.search(lab):
+        continue
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds") or "")
+    if not m:
+        continue
+    l, tp, r, b = [int(v) for v in m.groups()]
+    c.append((1 if n.get("clickable") == "true" else 0, tp, l, r, b, lab))
+if not c:
+    raise SystemExit(0)
+c.sort(key=lambda x: (-x[0], -x[1]))
+w = c[0]
+print("%d|%d|%s" % ((w[2] + w[3]) // 2, (w[1] + w[4]) // 2, w[5][:44]))
+' "$1"
+}
+
+tx_tap() { # $1 = regex: taps the lowest clickable node whose text or description matches
+ local hit x y lab
+ hit=$(tx_find "$1")
+ if [ -z "$hit" ]; then echo "-- nothing on screen matches /$1/"; return 1; fi
+ x=$(printf '%s' "$hit" | cut -d'|' -f1); y=$(printf '%s' "$hit" | cut -d'|' -f2); lab=$(printf '%s' "$hit" | cut -d'|' -f3)
+ echo "-- tap ($x,$y) «$lab»"
+ adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+ return 0
+}
+
+tx_shot() { # $1 = label: capture, say what the screen holds, print the picture
+ echo "-- [$1] the screen says: $(br_all "$1" 2>/dev/null | tr -s ' \n' ' ' | head -c 1100)"
+ echo "-- [$1] the window on top: $(pr_focus)"
+ pr_b64 "$1" || true
+}
+
+tx_bottom() { # $1 = dump label: the nodes in the bottom 260px, which is where a bar lives
+ python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${TX_DENS:-2.625}" <<'PYB'
+import sys, re, xml.etree.ElementTree as ET
+D = float(sys.argv[2])
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    print('   dump unreadable'); raise SystemExit(0)
+out = []
+for n in root.iter('node'):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.get('bounds') or '')
+    if not m:
+        continue
+    l, tp, r, b = [int(v) for v in m.groups()]
+    if tp < 1660:
+        continue
+    lab = ((n.get('text') or '') + ' ' + (n.get('content-desc') or '')).strip()
+    out.append((tp, l, '   %s |%d,%d,%d,%d| h=%dpx=%.1fdp %s' % (
+        lab[:40] or '(no label)', l, tp, r, b, b - tp, (b - tp) / D,
+        n.get('class', '').split('.')[-1])))
+for _, _, line in sorted(out):
+    print(line)
+PYB
+}
+
+tx_pkg() { # $1 = apk path: the package name the file itself declares, not a guess
+ local aapt aapt1
+ aapt=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+ aapt1=$(ls -1 "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+ if [ -n "$aapt" ]; then "$aapt" dump packagename "$1" 2>/dev/null | tr -d '\r' | head -1; return 0; fi
+ if [ -n "$aapt1" ]; then "$aapt1" dump badging "$1" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1; return 0; fi
+ return 1
+}

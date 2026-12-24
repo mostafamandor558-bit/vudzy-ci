@@ -203,11 +203,16 @@ rv_app() { # $1 label, $2 public url, $3 sha256, $4 size, $5 expected versionCod
 }
 
 run_review() {
- # a tv build named in the manifest is walked by its own driver, which the owner's five screens need
+ # a TEXTURE build named in the manifest is walked by its own driver: the owner asks for named
+ # screens, and the generic walk below would photograph the wrong ones.
  if [ -f ci/tv90-body.sh ] && grep -q '^tv|' ci/review-manifest.txt 2>/dev/null; then
- source ci/tv90-body.sh
- run_tv90
- return $?
+ source ci/tv90-body.sh; run_tv90; return $?
+ fi
+ if [ -f ci/boost121-body.sh ] && grep -q '^boost|' ci/review-manifest.txt 2>/dev/null; then
+ source ci/boost121-body.sh; run_boost121; return $?
+ fi
+ if [ -f ci/clicker86-body.sh ] && grep -q '^clicker|' ci/review-manifest.txt 2>/dev/null; then
+ source ci/clicker86-body.sh; run_clicker86; return $?
  fi
  source ci/player-review.sh
  if [ ! -s ci/review-manifest.txt ]; then echo "-- ABORT: ci/review-manifest.txt is empty"; return 1; fi
