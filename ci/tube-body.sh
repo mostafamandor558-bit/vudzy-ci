@@ -238,3 +238,7 @@ run_tube121() { # $1 = the installed package (rv_app has already proved sha256 +
 }
 # Run 51620788687 was cancelled on purpose: it booted with androidboot.qemu.skin=320x640, and the dp bands
 # this harness holds builds to were all measured at 1080x1920/420dpi. The workflow now pins -skin 1080x1920.
+# vc121 x86_64 arrives unsigned, and adb refuses it: INSTALL_PARSE_FAILED_NO_CERTIFICATES (run 51621501432).
+# The driver stays as written; the build has to be signed before this run can measure anything.
+# Note for the next reader: the workflow that actually runs the emulator is ".github/workflows/android-emulator-check (2).yml";
+# the file named android-emulator-check.yml fails at once and carries no steps that matter. Both now hold the resolution gate.
