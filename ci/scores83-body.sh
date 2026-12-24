@@ -74,6 +74,40 @@ for l, t in sorted(out):
 PYD
 }
 
+
+sc_clickables() { # $1 = dump label: every node that actually takes a tap, with its height in dp and the text inside it
+ python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "${DEN:-420}" "$1" <<'PYC'
+import sys, re, xml.etree.ElementTree as ET
+raw = open(sys.argv[1], 'r', encoding='utf-8', errors='replace').read()
+i = raw.find('<?xml')
+j = raw.find('</hierarchy>')
+if j > i >= 0:
+    raw = raw[i:j + len('</hierarchy>')]
+try:
+    root = ET.fromstring(raw)
+except Exception:
+    raise SystemExit(0)
+scale = float(sys.argv[2]) / 160.0
+label = sys.argv[3]
+hits = []
+for n in root.iter('node'):
+    if n.get('clickable') != 'true':
+        continue
+    m = re.match(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get('bounds') or '')
+    if not m:
+        continue
+    l, t, r, b = [int(v) for v in m.groups()]
+    texts = [(c.get('text') or '').strip() for c in n.iter('node') if (c.get('text') or '').strip()]
+    hits.append((t, l, r, b, texts))
+for t, l, r, b, texts in sorted(hits):
+    print('-- [%s] clickable: bounds [%d,%d][%d,%d], height %d px = %.1f dp, width %d px = %.1f dp, holds %s'
+          % (label, l, t, r, b, b - t, (b - t) / scale, r - l, (r - l) / scale,
+             ' / '.join(texts[:4]) if texts else '(no text of its own)'))
+if not hits:
+    print('-- [%s] no node on this screen is clickable at all' % label)
+PYC
+}
+
 run_scores83() {
  say "Scores vc84 / 1.7.60: the TEXTURE build, every named check measured"
  tx_screen
@@ -134,6 +168,7 @@ run_scores83() {
   sleep 7
   tx_shot sc-leagues
   tx_nodes sc-leagues || true
+  sc_clickables sc-leagues
   px_audit sc-leagues
  else
   echo '-- [sc-leagues] NOT MEASURED: nothing on the screen is called «الدوريات»'
@@ -144,6 +179,9 @@ run_scores83() {
   sleep 7
   tx_shot sc-settings
   tx_nodes sc-settings || true
+  sc_clickables sc-settings
+  echo "-- S3.5 the view hierarchy, for a textSize the accessibility dump does not carry:"
+  adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aiE 'textSize|TextView' | head -12 | sed 's/^/   /' || true
   px_audit sc-settings
   if tx_dump __upd >/dev/null 2>&1 && grep -q 'تحديث' "${OUT:-/tmp/ci}/ui/__upd.xml" 2>/dev/null; then
    echo '-- an update card is on the settings screen; photographing it on its own'
