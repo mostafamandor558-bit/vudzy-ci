@@ -157,7 +157,20 @@ run_tv90() {
   tx_shot tv-parts-active
   tx_nodes tv-parts-active || true
   tv_contract tv-parts-active
-  if tv_tap_any '^رجوع$|^‹$|^<'; then sleep 6; else echo '-- no on-screen back was found; relaunching instead of pressing BACK'; adb shell am force-stop com.vudzy.tv >/dev/null 2>&1; adb shell monkey -p com.vudzy.tv -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep 12; fi
+  # a title opens two levels deep (search -> title), so one on-screen back only returns to search.
+  # keep pressing it until HomeActivity is on top, and never press the BACK key.
+  for i in 1 2 3 4; do
+   F=$(adb shell dumpsys window 2>/dev/null | tr -d '\r' | grep -m1 mCurrentFocus)
+   case "$F" in
+    *HomeActivity*) echo "-- back on home after $((i - 1)) press(es)"; break ;;
+   esac
+   if tv_tap_any '^رجوع$|^‹$|^<'; then sleep 5; else
+    echo '-- no on-screen back was found; starting HomeActivity directly instead of pressing BACK'
+    adb shell am force-stop com.vudzy.tv >/dev/null 2>&1
+    adb shell am start -n com.vudzy.tv/com.vudzy.tv.HomeActivity >/dev/null 2>&1
+    sleep 10; break
+   fi
+  done
   tx_shot tv-home-after
   tx_nodes tv-home-after || true
   echo '-- the hero capture: home after one title was opened, which is the only state the hero draws in'
