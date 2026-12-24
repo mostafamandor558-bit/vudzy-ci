@@ -6,7 +6,7 @@
 #  2 pull that database, print its schema, fill it with three pilgrims (names, phones, trips, paper
 #    payments and two date changes), then delete one pilgrim so its child rows are left pointing at
 #    a row that is gone, push it back, and photograph the app showing the records
-#  3 install vc47 OVER it without uninstalling, confirm the device reports vc47 and the data
+#  3 install vc48 OVER it without uninstalling, confirm the device reports vc47 and the data
 #    directory survived, then photograph the same screens and pull the database again
 #  4 compare the two databases row by row, and say plainly whether the upgraded one is still a
 #    SQLite file or is now encrypted and therefore not comparable by me
@@ -163,6 +163,20 @@ PYS
    tx_shot pl-47-migrated
    echo '-- after answering the upgrade dialog:'
    tx_nodes pl-47-migrated
+   echo '===== the protection screen, and its own sentence about the database ====='
+   if tx_dump pl-protect-list; then
+    tx_nodes pl-protect-list
+    if tx_tap 'الحماية|التشفير|حماية قاعدة البيانات|الخصوصية'; then
+     sleep 8
+     tx_shot pl-47-protection
+     echo '-- the protection screen says:'
+     tx_nodes pl-47-protection
+     echo "-- its words, whole: [$(br_all pl-47-protection 2>/dev/null | tr -s ' \n' ' ' | head -c 900)]"
+     echo "-- the sentence about the database: [$(br_all pl-47-protection 2>/dev/null | tr '\n' ' ' | grep -aoE '[^|]*قاعدة البيانات[^|]*' | head -3 | tr '\n' '|' | head -c 500)]"
+    else
+     echo '-- NOT MEASURED: no protection or encryption control carries a label on this screen'
+    fi
+   fi
    echo "-- the crashes after the migration: [$(adb logcat -d -v brief 2>/dev/null | tr -d '\r' | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -4 | tr '\n' '|' | head -c 400)]"
   else
    echo '-- no database-upgrade dialog on this screen'
