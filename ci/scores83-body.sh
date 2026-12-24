@@ -116,6 +116,24 @@ if not hits:
 PYC
 }
 
+sc_to_end() { # $1 = max swipes; swipes until the screen stops changing
+ local max=${1:-10} i prev cur
+ prev=''
+ for i in $(seq 1 "$max"); do
+  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
+  sleep 2
+  tx_dump __scroll >/dev/null 2>&1 || true
+  cur=$(tx_nodes __scroll 2>/dev/null | md5sum | cut -d' ' -f1)
+  if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then
+   echo "-- the list stopped moving after $i swipes"
+   return 0
+  fi
+  prev=$cur
+ done
+ echo "-- the list was still moving after $max swipes; the last row may not be the true end"
+ return 0
+}
+
 sc_last_row() { # $1 = dump label, $2 = the bar top in px: is the last row of the list fully above the bar
  python3 - "${OUT:-/tmp/ci}/ui/$1.xml" "$2" "$1" <<'PYL'
 import sys, re, xml.etree.ElementTree as ET
@@ -136,7 +154,10 @@ for n in root.iter('node'):
     if not m:
         continue
     l, t, r, b = [int(v) for v in m.groups()]
-    if b - t < 60 or (r - l) < 0.55 * 1080:
+    # a list row is a band, not the whole screen: the container and the bar are not rows
+    if b - t < 60 or b - t > 400 or (r - l) < 0.55 * 1080:
+        continue
+    if b >= bartop + 4 and t < bartop:
         continue
     rows.append((b, t, (n.get('text') or '').strip()))
 if not rows:
@@ -197,6 +218,11 @@ run_scores83() {
    px_audit "sc-day-$d"
    if px_audit "sc-day-$d" | grep -q 'rows found'; then
     echo "-- S8.5: the day used for the marker and the match row is $d"
+    echo '-- S11.10 on the matches list: scrolling it to its end'
+    sc_to_end 12
+    sleep 3
+    tx_shot "sc-day-$d-end"
+    sc_last_row "sc-day-$d-end" 1710
     break
    fi
    echo "-- S8.5: day $d has no matches either, moving on"
@@ -211,13 +237,9 @@ run_scores83() {
   sc_clickables sc-leagues
   px_audit sc-leagues
   px_contract sc-leagues
-  echo '-- S11.10/S11.6: scrolling the leagues list to its end to see the last row against the bar'
-  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
-  sleep 2
-  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
-  sleep 2
-  adb shell input swipe 540 1400 540 400 300 >/dev/null 2>&1 || true
-  sleep 4
+  echo '-- S11.10/S11.6: scrolling the leagues list to its end (until it stops moving, not a fixed count)'
+  sc_to_end 10
+  sleep 3
   tx_shot sc-leagues-end
   sc_last_row sc-leagues-end 1710
  else
@@ -234,6 +256,11 @@ run_scores83() {
   adb shell dumpsys activity top 2>/dev/null | tr -d '\r' | grep -aiE 'textSize|TextView' | head -12 | sed 's/^/   /' || true
   px_audit sc-settings
   px_contract sc-settings
+  echo '-- S11.10 on the settings list: scrolling it to its end'
+  sc_to_end 8
+  sleep 3
+  tx_shot sc-settings-end
+  sc_last_row sc-settings-end 1710
   if tx_dump __upd >/dev/null 2>&1 && grep -q 'تحديث' "${OUT:-/tmp/ci}/ui/__upd.xml" 2>/dev/null; then
    echo '-- an update card is on the settings screen; photographing it on its own'
    tx_shot sc-update
