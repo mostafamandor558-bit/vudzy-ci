@@ -259,11 +259,21 @@ mx_grant() { # $1 = package
   echo "-- [$1] permissions: $(adb shell dumpsys package "$1" 2>/dev/null | tr -d '\r' | grep -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE' | grep -m2 granted | tr -s ' ' | tr '\n' ' ')"
 }
 
-mx_open_app() { # $1 = package, $2 = label
+mx_open_app() { # $1 = package, $2 = label: launch it for real and say what the launcher did
+  local comp out
   adb shell am force-stop "$1" >/dev/null 2>&1 || true
-  adb shell monkey -p "$1" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
+  comp=$(adb shell cmd package resolve-activity --brief "$1" 2>/dev/null | tr -d '\r' | tail -1)
+  echo "-- [$2] launcher activity: ${comp:-<none resolved>}"
+  if [ -n "$comp" ] && [ "${comp#*\/}" != "$comp" ]; then
+    out=$(adb shell am start -W -n "$comp" 2>&1 | tr -d '\r' | tr '\n' ' ' | head -c 300)
+    echo "-- [$2] am start -n $comp: $out"
+  fi
+  out=$(adb shell monkey -p "$1" -c android.intent.category.LAUNCHER 1 2>&1 | tr -d '\r' | tr '\n' ' ' | head -c 300)
+  echo "-- [$2] monkey: $out"
   sleep 10
   echo "-- [$2] foreground: $(mx_fg)"
+  echo "-- [$2] crash buffer: $(adb logcat -d -b crash 2>/dev/null | tr -d '\r' | grep -aiE "$1|FATAL" | tail -4 | tr '\n' '|' | head -c 400)"
+  echo "-- [$2] process: $(adb shell ps -A 2>/dev/null | tr -d '\r' | grep -m2 "$1" | tr '\n' '|')"
 }
 
 mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in both apps
