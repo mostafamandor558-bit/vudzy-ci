@@ -57,7 +57,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-api30-x86_64-mx
+          key: avd-api30-x86_64-nexus5-mx
 
       - name: Create the AVD snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -66,6 +66,7 @@ jobs:
           api-level: ${{ inputs.api_level }}
           target: google_apis
           arch: x86_64
+          profile: Nexus 5
           force-avd-creation: false
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
           disable-animations: false
@@ -78,6 +79,7 @@ jobs:
           api-level: ${{ inputs.api_level }}
           target: google_apis
           arch: x86_64
+          profile: Nexus 5
           force-avd-creation: false
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu guest
           disable-animations: true
