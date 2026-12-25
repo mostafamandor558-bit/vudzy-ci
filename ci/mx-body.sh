@@ -274,6 +274,9 @@ mx_open_app() { # $1 = package, $2 = label: launch it for real and say what the 
   echo "-- [$2] foreground: $(mx_fg)"
   echo "-- [$2] crash buffer: $(adb logcat -d -b crash 2>/dev/null | tr -d '\r' | grep -aiE "$1|FATAL" | tail -4 | tr '\n' '|' | head -c 400)"
   echo "-- [$2] process: $(adb shell ps -A 2>/dev/null | tr -d '\r' | grep -m2 "$1" | tr '\n' '|')"
+  echo "-- [$2] main buffer: $(adb logcat -d 2>/dev/null | tr -d '\r' | grep -aiE "$1|AndroidRuntime|libc.*Fatal" | tail -6 | tr '\n' '|' | head -c 600)"
+  echo "-- [$2] play services on this image: $(adb shell pm list packages 2>/dev/null | tr -d '\r' | grep -c 'com.google.android.gms')"
+  echo "-- [$2] declared play/gms use: $(adb shell dumpsys package "$1" 2>/dev/null | tr -d '\r' | grep -aiE 'gms|play' | head -3 | tr '\n' '|' | head -c 300)"
 }
 
 mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in both apps
