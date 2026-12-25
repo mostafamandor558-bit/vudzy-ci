@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# One job only: does Cut produce a file that plays, on Player vc287.
+# Nothing else is captured. No BACK key.
+
+PKG=app.vd.player
+UI=/tmp/ci/ui; mkdir -p "$UI"
+URL='https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/player-vc287-review/Player-1.27.26-vc287-x86_64-e730fe1e.apk'
+SHA=37f5b7087ef172e570e8b56323560c1ea4597f6b68bee5530207b68a8c3633ad
+SZ=14203804
+say() { echo; echo "===== $* ====="; }
+r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
+dump() { local i; for i in 1 2 3; do adb shell uiautomator dump /sdcard/pd.xml >/dev/null 2>&1; adb pull /sdcard/pd.xml "$UI/$1.xml" >/dev/null 2>&1; [ -s "$UI/$1.xml" ] && grep -qa '<node' "$UI/$1.xml" && return 0; sleep 2; done; return 1; }
+texts() { [ -s "$UI/$1.xml" ] || { echo '<none>'; return; }; grep -ao 'text="[^"]*"' "$UI/$1.xml" | sed 's/^text="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'; }
+tap_label() {
+  local xy
+  xy=$(python3 - "$UI/$1.xml" "$2" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+want = sys.argv[2].strip()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    tag = m.group(0)
+    t = re.search(r'\btext="([^"]*)"', tag); d = re.search(r'\bcontent-desc="([^"]*)"', tag)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if not b: continue
+    for lab in ((t.group(1) if t else ''), (d.group(1) if d else '')):
+        if lab and lab.strip() == want:
+            x1, y1, x2, y2 = (int(v) for v in b.groups())
+            print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+raise SystemExit(1)
+PYT
+)
+  [ -z "$xy" ] && return 1
+  echo "-- tap $xy «$2»"; adb shell input tap $xy >/dev/null 2>&1
+}
+tap_any() { local lab=$1; shift; for c in "$@"; do grep -qa "text=\"$c\"" "$UI/$lab.xml" 2>/dev/null && { tap_label "$lab" "$c" && return 0; }; done; return 1; }
+first_row() {
+  python3 - "$UI/$1.xml" <<'PYF'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+best = None
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    tag = m.group(0)
+    c = re.search(r'\bclickable="(true|false)"', tag)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if not (c and c.group(1) == 'true' and b): continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    if y1 > 300 and (best is None or y1 < best[1]): best = ((x1+x2)//2, (y1+y2)//2)
+print('%d %d' % best if best else '')
+PYF
+}
+
+say "0: device"
+adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
+adb shell wm size 1224x2700 >/dev/null 2>&1; adb shell wm density 440 >/dev/null 2>&1; sleep 2
+echo "-- screen: [$(r wm size | tr '\n' ' ')] [$(r wm density | tr '\n' ' ')]"
+r "setprop persist.sys.locale en-US" >/dev/null 2>&1; r "stop" >/dev/null 2>&1; sleep 3; r "start" >/dev/null 2>&1; sleep 25; adb wait-for-device
+
+say "1: the build and a video in Movies"
+rm -f /tmp/ci/p287.apk
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --max-time 600 -o /tmp/ci/p287.apk "$URL" 2>/tmp/f.err || {
+  echo "-- plain fetch failed: [$(tr -d '\r' < /tmp/f.err | tail -1)]"
+  tag=$(printf '%s' "$URL" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p')
+  [ -n "${VUDZY_RW_TOKEN:-}" ] && GH_TOKEN="$VUDZY_RW_TOKEN" gh release download "$tag" --repo mostafamandor558-bit/vudzy-updates --pattern "$(basename "$URL")" --output /tmp/ci/p287.apk 2>&1 | tail -2
+}
+[ -s /tmp/ci/p287.apk ] || { echo '-- FAIL: the APK did not arrive'; exit 1; }
+echo "-- $(stat -c %s /tmp/ci/p287.apk) bytes sha256=$(sha256sum /tmp/ci/p287.apk | cut -d' ' -f1)"
+adb uninstall "$PKG" >/dev/null 2>&1
+adb install -r /tmp/ci/p287.apk 2>&1 | tr -d '\r' | tail -1
+echo "-- versionCode on the device: [$(r dumpsys package "$PKG" | grep -m1 -oE 'versionCode=[0-9]+')]"
+ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=12:size=640x360:rate=25 -f lavfi -i sine=frequency=440:duration=12 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/fixture.mp4 2>&1 | tail -1
+adb shell mkdir -p /sdcard/Movies >/dev/null 2>&1
+adb push /tmp/ci/fixture.mp4 /sdcard/Movies/fixture.mp4 2>&1 | tr -d '\r' | tail -1
+echo "-- Movies now holds: [$(r 'ls -l /sdcard/Movies' | tr '\n' ' ')]"
+
+say "2: through the dialogs to the library"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+sleep 15
+ATLIB=""
+for i in $(seq 1 14); do
+  dump step >/dev/null 2>&1 || { sleep 3; continue; }
+  L=$(texts step)
+  echo "-- [$i] on screen: [$(echo "$L" | head -c 220)]"
+  if echo "$L" | grep -qa 'AGREE'; then tap_any step 'AGREE' 'Agree' >/dev/null 2>&1; echo '-- consent answered'; sleep 4; continue; fi
+  if echo "$L" | grep -qa 'Allow'; then tap_any step 'Allow' 'ALLOW' >/dev/null 2>&1; echo '-- permission answered'; sleep 4; continue; fi
+  if echo "$L" | grep -qaE 'Folders|Local|Movies'; then ATLIB=1; echo '-- the library is up'; break; fi
+  sleep 3
+done
+[ -z "$ATLIB" ] && { echo '-- FAIL: the app never reached the library'; echo "-- last screen: [$(texts step | head -c 400)]"; exit 1; }
+
+say "3: Movies, the file, the player"
+if tap_any step 'Movies' >/dev/null 2>&1 || { dump step >/dev/null 2>&1; tap_any step 'Movies' >/dev/null 2>&1; }; then
+  sleep 5
+  dump folder >/dev/null 2>&1
+  echo "-- inside Movies: [$(texts folder | head -c 300)]"
+  tap_any folder 'fixture.mp4' 'fixture' >/dev/null 2>&1 || { XY=$(first_row folder); [ -n "$XY" ] && { echo "-- tap $XY (first row)"; adb shell input tap $XY >/dev/null 2>&1; }; }
+  sleep 12
+  dump player >/dev/null 2>&1
+  echo "-- the player: [$(texts player | head -c 300)]"
+  echo "-- its time text: [$(texts player | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  echo "-- window: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
+else
+  echo '-- FAIL: no Movies row on the library'; exit 1
+fi
+
+say "4: Cut"
+dump player2 >/dev/null 2>&1
+tap_any player2 'Me' 'More' >/dev/null 2>&1 || echo '-- no Me/More label on the player'
+sleep 5
+dump pdrawer >/dev/null 2>&1
+echo "-- the player drawer: [$(texts pdrawer | head -c 400)]"
+if tap_any pdrawer 'Cut'; then
+  sleep 12
+  dump cut >/dev/null 2>&1
+  echo "-- the cut screen: [$(texts cut | head -c 500)]"
+  echo '-- the cut screen, node by node:'
+  grep -ao 'text="[^"]*"' "$UI/cut.xml" | sed 's/text="//; s/"$//' | grep -av '^$' | head -20 | sed 's/^/   /'
+  if tap_any cut 'Save' 'Done' 'Export' 'Trim' 'Cut' 'حفظ' 'قص'; then
+    sleep 25
+    echo "-- after the save: [$(texts cut | head -c 300)]"
+    echo '-- files now:'
+    r "ls -lt /sdcard/Movies /sdcard/Download /sdcard/Movies/Vudzy 2>/dev/null" | head -10
+  else
+    echo '-- no save control carried a label on the cut screen'
+  fi
+else
+  echo '-- no Cut label in the player drawer'
+fi
+
+say "5: the output"
+OUTF=$(r "ls -1t /sdcard/Movies/*.mp4 /sdcard/Download/*.mp4 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
+if [ -n "$OUTF" ]; then
+  echo "-- the file the cut wrote: $OUTF ($(r "stat -c %s '$OUTF'" 2>/dev/null) bytes)"
+  adb pull "$OUTF" /tmp/ci/cut.mp4 >/dev/null 2>&1 && echo "-- pulled $(stat -c %s /tmp/ci/cut.mp4) bytes sha256=$(sha256sum /tmp/ci/cut.mp4 | cut -d' ' -f1)"
+  echo "-- ffprobe: [$(ffprobe -v error -show_entries format=duration,format_name -show_entries stream=codec_name,width,height -of default=nw=1 /tmp/ci/cut.mp4 2>&1 | tr '\n' ' ')]"
+  echo "-- first frame: [$(ffmpeg -v error -i /tmp/ci/cut.mp4 -frames:v 1 -f null - 2>&1 | head -2 | tr '\n' ' ')]"
+  r "am start -a android.intent.action.VIEW -d file://$OUTF -t video/*" >/dev/null 2>&1
+  sleep 12
+  dump cutplay >/dev/null 2>&1
+  echo "-- the player on the cut: [$(texts cutplay | head -c 260)]"
+  echo "-- its time text: [$(texts cutplay | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  sleep 5
+  dump cutplay2 >/dev/null 2>&1
+  echo "-- five seconds later: [$(texts cutplay2 | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+else
+  echo '-- NOT MEASURED: no output file from a cut was found on the device'
+fi
+echo "-- fatal lines: [$(r logcat -d -v brief 2>/dev/null | grep -aE 'FATAL EXCEPTION|ANR in app\.vd' | tail -5 | tr '\n' '|' | head -c 500)]"
+echo '===== done ====='
