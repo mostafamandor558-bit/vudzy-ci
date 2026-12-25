@@ -155,8 +155,11 @@ if tap_any step 'Movies' >/dev/null 2>&1 || { dump step >/dev/null 2>&1; tap_any
   tap_any folder 'fixture.mp4' 'fixture' >/dev/null 2>&1 || { XY=$(first_row folder); [ -n "$XY" ] && { echo "-- tap $XY (first row)"; adb shell input tap $XY >/dev/null 2>&1; }; }
   sleep 12
   dump player >/dev/null 2>&1
+  if LAB=$(ans player); then echo "-- dismissed «$(texts player | tr '|' '\n' | grep -av '^$' | head -1)» with «$LAB»"; sleep 3; dump player >/dev/null 2>&1; fi
   echo "-- the player: [$(texts player | head -c 300)]"
   echo "-- its time text: [$(texts player | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  sleep 5; dump playerB >/dev/null 2>&1
+  echo "-- five seconds later: [$(texts playerB | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
   echo "-- window: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
 else
   echo '-- FAIL: no Movies row on the library'; exit 1
@@ -164,7 +167,12 @@ fi
 
 say "4: Cut"
 dump player2 >/dev/null 2>&1
-tap_any player2 'Me' 'More' >/dev/null 2>&1 || echo '-- no Me/More label on the player'
+if LAB=$(ans player2); then echo "-- dismissed «$(texts player2 | tr '|' '\n' | grep -av '^$' | head -1)» with «$LAB»"; sleep 3; dump player2 >/dev/null 2>&1; fi
+if ! tap_any player2 'Me' 'More' >/dev/null 2>&1; then
+  echo "-- no Me/More yet; tapping the middle to bring the controls back"
+  adb shell input tap 612 1350 >/dev/null 2>&1; sleep 3; dump player2 >/dev/null 2>&1
+  tap_any player2 'Me' 'More' >/dev/null 2>&1 || echo '-- still no Me/More label on the player'
+fi
 sleep 5
 dump pdrawer >/dev/null 2>&1
 echo "-- the player drawer: [$(texts pdrawer | head -c 400)]"
@@ -187,7 +195,8 @@ else
 fi
 
 say "5: the output"
-OUTF=$(r "ls -1t /sdcard/Movies/*.mp4 /sdcard/Download/*.mp4 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
+OUTF=$(r "ls -1t /sdcard/Movies/*.mp4 /sdcard/Download/*.mp4 /sdcard/Movies/Vudzy/*.mp4 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
+[ -z "$OUTF" ] && OUTF=$(r "find /sdcard -name '*.mp4' -mmin -15 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
 if [ -n "$OUTF" ]; then
   echo "-- the file the cut wrote: $OUTF ($(r "stat -c %s '$OUTF'" 2>/dev/null) bytes)"
   adb pull "$OUTF" /tmp/ci/cut.mp4 >/dev/null 2>&1 && echo "-- pulled $(stat -c %s /tmp/ci/cut.mp4) bytes sha256=$(sha256sum /tmp/ci/cut.mp4 | cut -d' ' -f1)"
