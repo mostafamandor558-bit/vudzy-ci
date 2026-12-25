@@ -164,6 +164,13 @@ mx_locale() { # Arabic, the language the owner sees
     i=$((i + 1))
   done
   sleep 8
+  local k=0
+  while [ "$k" -lt 20 ]; do
+    if adb shell service check input 2>/dev/null | grep -q 'found'; then break; fi
+    sleep 3
+    k=$((k + 1))
+  done
+  echo "-- input service after the reboot: $(adb shell service check input 2>/dev/null | tr -d '\r')"
   adb shell input keyevent 82 >/dev/null 2>&1 || true
   echo "-- locale after: $(adb shell getprop persist.sys.locale | tr -d '\r')"
   echo "-- screen after the reboot: $(adb shell wm size | tr -d '\r') / $(adb shell wm density | tr -d '\r')"
