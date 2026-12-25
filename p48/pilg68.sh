@@ -349,16 +349,10 @@ echo "-- api: [$(r getprop ro.build.version.sdk)]"
 
 say "1: fetch and sign the two builds"
 fetch_apk vc39 "$URL39" "$SHA39" "$SZ39" /tmp/ci/vc39.apk || exit 1
-fetch_apk vc48 "$URL48" "$SHA48" "$SZ48" /tmp/ci/vc48.apk || exit 1
-fetch_apk vc52 "$URL52" "$SHA52" "$SZ52" /tmp/ci/vc52.apk || exit 1
 fetch_apk vc53 "$URL53" "$SHA53" "$SZ53" /tmp/ci/vc53.apk || exit 1
 sign_apk /tmp/ci/vc39.apk /tmp/ci/vc39-in.apk || exit 1
-sign_apk /tmp/ci/vc48.apk /tmp/ci/vc48-in.apk || exit 1
-sign_apk /tmp/ci/vc52.apk /tmp/ci/vc52-in.apk || exit 1
 sign_apk /tmp/ci/vc53.apk /tmp/ci/vc53-in.apk || exit 1
 SHA_IN39=$(sha256sum /tmp/ci/vc39-in.apk | cut -d' ' -f1)
-SHA_IN48=$(sha256sum /tmp/ci/vc48-in.apk | cut -d' ' -f1)
-SHA_IN52=$(sha256sum /tmp/ci/vc52-in.apk | cut -d' ' -f1)
 SHA_IN53=$(sha256sum /tmp/ci/vc53-in.apk | cut -d' ' -f1)
 echo "-- package declared by vc39: [$( (command -v aapt >/dev/null && aapt dump badging /tmp/ci/vc39-in.apk 2>/dev/null | grep -m1 package) || echo 'aapt not on the runner')]"
 
@@ -457,7 +451,7 @@ adb install -r /tmp/ci/vc53-in.apk 2>&1 | tr -d '\r' | tail -3
 VC=$(vc_of); DEV=$(dev_sha)
 echo "-- BUILD UNDER TEST: $PKG versionCode=${VC:-none} apk_sha256=${DEV:-none} installed_copy_sha256=$SHA_IN53 expected_versionCode=$VC53"
 [ "${VC:-}" = "$VC53" ] || echo '-- BUILD MISMATCH: the device does not report vc63, so this is not the build under test'
-[ "${DEV:-}" != "$SHA_IN52" ] && echo '-- BUILD MISMATCH: the apk on the device is not the copy this run installed'
+[ "${DEV:-}" != "$SHA_IN53" ] && echo '-- BUILD MISMATCH: the apk on the device is not the copy this run installed'
 echo "-- the data directory just before the first open: [$(r "ls -l /data/data/$PKG/databases/" | tr -s ' ' | tr '\n' ';')]"
 # The progress screen lives for well under a second, so sampling it with a dump misses it every time.
 # The screen itself is photographed in a tight burst instead, starting before the app is launched:
