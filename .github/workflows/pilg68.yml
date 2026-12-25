@@ -90,3 +90,5 @@ jobs:
             /tmp/ci/pl
           retention-days: 1
           if-no-files-found: warn
+
+# run again after the vc52 release was removed: the pipeline now goes vc39 straight to the build under test
