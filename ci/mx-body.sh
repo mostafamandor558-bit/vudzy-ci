@@ -69,8 +69,8 @@ mx_b64() { # $1 = shot label. The log has to stay small enough for a browser to 
   local f="$OUT/shots/$1.png"
   MX_B64_N=${MX_B64_N:-0}
   if [ ! -s "$f" ]; then echo "-- no picture at $f"; return 1; fi
-  if [ "$MX_B64_N" -ge "${MX_B64_MAX:-6}" ]; then
-    echo "-- picture $1 is in the artifact, not in this log (the log is capped at ${MX_B64_MAX:-6} pictures so it can be read)"
+  if [ "$MX_B64_N" -ge "${MX_B64_MAX:-3}" ]; then
+    echo "-- picture $1 is in the artifact, not in this log (the log is capped at ${MX_B64_MAX:-3} pictures so it can be read)"
     return 0
   fi
   MX_B64_N=$((MX_B64_N + 1))
