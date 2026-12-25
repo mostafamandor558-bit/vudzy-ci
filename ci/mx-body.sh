@@ -112,6 +112,25 @@ mx_tap() { # $1 = dump label, $2 = regex of the label to tap
   return 0
 }
 
+mx_tap_gear() { # $1 = dump label: the header gear carries no text and no contentDescription,
+  # so take the right-most small clickable node in the header band instead of searching by name.
+  local pick x y lab
+  pick=$(mx_nodes "$OUT/ui/$1.xml" | awk -v w="$MX_W" -v h="$MX_H" '
+ $5 == "true" && $2 < h * 0.18 && ($3 - $1) >= w * 0.04 && ($3 - $1) <= w * 0.14 && ($4 - $2) <= h * 0.06 {
+  lab = $6
+  for (i = 7; i <= NF; i++) lab = lab " " $i
+  printf "%d %d %s\n", int(($1 + $3) / 2), int(($2 + $4) / 2), lab
+ }' | sort -n -k1 | tail -1)
+  [ -z "$pick" ] && return 1
+  x=$(printf '%s' "$pick" | cut -d' ' -f1)
+  y=$(printf '%s' "$pick" | cut -d' ' -f2)
+  lab=$(printf '%s' "$pick" | cut -d' ' -f3-)
+  echo "-- MX tap the header's right-most icon «${lab:-no label}» at $x,$y (the gear has no text)"
+  adb shell input tap "$x" "$y" >/dev/null 2>&1 || true
+  sleep 3
+  return 0
+}
+
 mx_gates() { # $1 = label prefix, $2 = how many: the first-run sheets in front of the app
   local i=0 tag
   while [ "$i" -lt "$2" ]; do
@@ -271,7 +290,7 @@ mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in bot
   mx_open_app "$pkg" "$pre"
   sleep 3
   capture "${pre}_home2"
-  if mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙'; then
+  if mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙' || mx_tap_gear "${pre}_home2"; then
     mx_shot "${pre}_settings"
     local i=1 lab
     while [ "$i" -le 7 ]; do
@@ -290,7 +309,7 @@ mx_walk() { # $1 = prefix (ours|mx), $2 = package: the screens that exist in bot
         echo "-- [$pre] settings row $i: «$lab»"
         if ! mx_tap "${pre}_settings_$(printf '%02d' "$i")" 'رجوع|^Back$|‹'; then
           mx_open_app "$pkg" "$pre"
-          mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙'
+          mx_tap "${pre}_home2" 'إعدادات|^Settings$|⚙' || mx_tap_gear "${pre}_home2"
         fi
       else
         break
