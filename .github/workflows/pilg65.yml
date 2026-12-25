@@ -1,0 +1,92 @@
+name: pilg65-vc62-migrate
+
+# The pilgrims app: vc39 seeded, then vc50 over it, then the update under test vc52 over that: the first open after the update must be the home screen.
+# The old build is public and pinned by commit; the new one has not shipped to the owner yet, so it
+# comes from the private vudzy-updates repo with the read-only token. Nothing here publishes a build
+# and nothing here touches a live manifest.
+on:
+  push:
+    paths:
+      - '.github/workflows/pilg65.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emulator-review
+  cancel-in-progress: false
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Free disk space (fixed paths of unused preinstalled toolchains)
+        run: |
+          set -euo pipefail
+          for p in /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk; do
+            [ -d "$p" ] && sudo rm -rf --one-file-system "$p" && echo "removed $p"
+          done
+          df -h /
+
+      - name: Cache the AVD
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-33-x86_64-review
+
+      - name: Create the AVD snapshot for caching
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu swiftshader_indirect
+          disable-animations: false
+          emulator-boot-timeout: 900
+          script: echo "AVD snapshot created"
+
+      - name: Pilgrims migration on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          VUDZY_RW_TOKEN: ${{ secrets.VUDZY_RW_TOKEN }}
+          GH_TOKEN: ${{ secrets.VUDZY_RW_TOKEN }}
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu swiftshader_indirect
+          disable-animations: true
+          emulator-boot-timeout: 900
+          script: |
+            bash -c 'adb shell wm size 1080x1920; adb shell wm density 420; sleep 2; GOT=$(adb shell wm size | tr -d "\r" | grep -oE "[0-9]+x[0-9]+" | tail -1); DEN=$(adb shell wm density | tr -d "\r" | grep -oE "[0-9]+" | tail -1); echo "resolution gate: wm size=$GOT density=$DEN (the dp bands assume 1080x1920 at 420)"; if [ "$GOT" != "1080x1920" ]; then echo "::error::the emulator is $GOT, not 1080x1920 - refusing to measure anything"; exit 1; fi; if [ "$DEN" != "420" ]; then echo "::error::the emulator is at ${DEN}dpi, not 420"; exit 1; fi; bash p48/pilg65.sh'
+
+      - name: Upload evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pilg65-evidence
+          path: |
+            /tmp/ci/shots
+            /tmp/ci/ui
+            /tmp/ci/pl
+          retention-days: 1
+          if-no-files-found: warn
