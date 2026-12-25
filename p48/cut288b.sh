@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# One job only: does Cut produce a file that plays, on Player vc287.
+# v2: case-insensitive dialogs (NOT NOW included), every dismissed dialog logged,
+#     ffmpeg installed on the runner, fixture written and size-verified on the device.
+# Nothing else is captured. No BACK key.
+
+PKG=app.vd.player
+UI=/tmp/ci/ui; mkdir -p "$UI"
+URL='https://github.com/mostafamandor558-bit/vudzy-updates/releases/download/player-vc288-review/Player-1.27.27-vc288-x86_64-a4eb9dd0.apk'
+SHA=929be1f7e9cc0f71f68a547a30541130dcb3bfafc146ee406c20c579f3b085cd
+SZ=14203804
+say() { echo; echo "===== $* ====="; }
+r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
+dump() { local i; for i in 1 2 3; do adb shell uiautomator dump /sdcard/pd.xml >/dev/null 2>&1; adb pull /sdcard/pd.xml "$UI/$1.xml" >/dev/null 2>&1; [ -s "$UI/$1.xml" ] && grep -qa '<node' "$UI/$1.xml" && return 0; sleep 2; done; return 1; }
+texts() { [ -s "$UI/$1.xml" ] || { echo '<none>'; return; }; grep -ao 'text="[^"]*"' "$UI/$1.xml" | sed 's/^text="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'; }
+tap_label() {
+  local xy
+  xy=$(python3 - "$UI/$1.xml" "$2" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+want = sys.argv[2].strip()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    tag = m.group(0)
+    t = re.search(r'\btext="([^"]*)"', tag); d = re.search(r'\bcontent-desc="([^"]*)"', tag)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if not b: continue
+    for lab in ((t.group(1) if t else ''), (d.group(1) if d else '')):
+        if lab and lab.strip() == want:
+            x1, y1, x2, y2 = (int(v) for v in b.groups())
+            print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+raise SystemExit(1)
+PYT
+)
+  [ -z "$xy" ] && return 1
+  echo "-- tap $xy «$2»"; adb shell input tap $xy >/dev/null 2>&1
+}
+tap_any() { local lab=$1; shift; for c in "$@"; do grep -qa "text=\"$c\"" "$UI/$lab.xml" 2>/dev/null && { tap_label "$lab" "$c" && return 0; }; done; return 1; }
+# case-insensitive exact-label picker; refuses the negative answers
+pick() {
+  python3 - "$UI/$1.xml" "$2" <<'PYC'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+wanted = [w.strip().lower() for w in sys.argv[2].split('|') if w.strip()]
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    tag = m.group(0)
+    t = re.search(r'\btext="([^"]*)"', tag); d = re.search(r'\bcontent-desc="([^"]*)"', tag)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    if not b: continue
+    for lab in ((t.group(1) if t else ''), (d.group(1) if d else '')):
+        s = lab.strip(); sl = s.lower()
+        if not s: continue
+        if 'not allow' in sl or "n't allow" in sl or sl in ('deny', 'cancel', 'disagree', 'dismiss', 'later'):
+            continue
+        if sl in wanted:
+            x1, y1, x2, y2 = (int(v) for v in b.groups())
+            print('%d %d %s' % ((x1+x2)//2, (y1+y2)//2, s)); raise SystemExit(0)
+raise SystemExit(1)
+PYC
+}
+# answer whatever the app is asking; echoes the label it tapped
+ans() {
+  local out xy lab set
+  for set in 'agree|allow|ok|got it|continue|wait' 'not now'; do
+    if out=$(pick "$1" "$set"); then
+      xy=$(echo "$out" | awk '{print $1" "$2}')
+      lab=$(echo "$out" | sed -E 's/^[0-9]+ [0-9]+ //')
+      adb shell input tap $xy >/dev/null 2>&1
+      echo "$lab"
+      return 0
+    fi
+  done
+  return 1
+}
+first_row() {
+  python3 - "$UI/$1.xml" <<'PYF'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+best = None
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    tag = m.group(0)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', tag)
+    c = re.search(r'\bclickable="true"', tag)
+    if not b or not c: continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    if y1 < 300 or y2 > 2500: continue
+    if y1 < (best[0] if best else 10**9):
+        best = (y1, (x1+x2)//2, (y1+y2)//2)
+if best: print('%d %d' % (best[1], best[2]))
+PYF
+}
+
+say "0: device"
+echo "-- screen: [$(r wm size | tr '\n' ' ')] [$(r wm density | tr '\n' ' ')]"
+
+say "0b: tools on the runner"
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  echo '-- ffmpeg is not on the runner; installing it'
+  sudo apt-get update -qq >/dev/null 2>&1
+  sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1
+fi
+command -v ffmpeg >/dev/null 2>&1 || { echo '-- FAIL: ffmpeg could not be installed, so the cut output could not be probed'; exit 1; }
+echo "-- ffmpeg: $(ffmpeg -version 2>&1 | head -1)"
+
+say "1: the build and a video in Movies"
+curl -fsSL --proto '=https' --proto-redir '=https' --retry 1 --max-time 600 -o /tmp/ci/p288.apk "$URL" 2>/tmp/f.err || {
+  echo "-- plain fetch failed: [$(tr -d '\r' < /tmp/f.err | tail -1)]"
+  tag=$(printf '%s' "$URL" | sed -n 's|.*/releases/download/\([^/]*\)/.*|\1|p')
+  [ -n "${VUDZY_RW_TOKEN:-}" ] && GH_TOKEN="$VUDZY_RW_TOKEN" gh release download "$tag" --repo mostafamandor558-bit/vudzy-updates --pattern "$(basename "$URL")" --output /tmp/ci/p288.apk 2>&1 | tail -2
+}
+[ -s /tmp/ci/p288.apk ] || { echo '-- FAIL: the APK did not arrive'; exit 1; }
+GOT=$(sha256sum /tmp/ci/p288.apk | cut -d' ' -f1)
+echo "-- $(stat -c %s /tmp/ci/p288.apk) bytes sha256=$GOT"
+[ "$GOT" = "$SHA" ] || { echo "-- FAIL: the APK is not the vc287 build (want $SHA)"; exit 1; }
+adb uninstall "$PKG" >/dev/null 2>&1
+adb install -r /tmp/ci/p288.apk 2>&1 | tr -d '\r' | tail -1
+VC=$(r dumpsys package "$PKG" | grep -m1 -oE 'versionCode=[0-9]+')
+echo "-- versionCode on the device: [$VC]"
+[ "$VC" = "versionCode=288" ] || { echo "-- FAIL: the device reports $VC, want versionCode=288"; exit 1; }
+
+ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=12:size=640x360:rate=25 -f lavfi -i sine=frequency=440:duration=12 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/fixture.mp4 2>&1 | tail -1
+FSZ=$(stat -c %s /tmp/ci/fixture.mp4 2>/dev/null || echo 0)
+[ "$FSZ" -gt 20000 ] || { echo "-- FAIL: the fixture was not written ($FSZ bytes)"; exit 1; }
+echo "-- fixture: /tmp/ci/fixture.mp4 $FSZ bytes sha256=$(sha256sum /tmp/ci/fixture.mp4 | cut -d' ' -f1)"
+adb shell mkdir -p /sdcard/Movies >/dev/null 2>&1
+adb shell rm -f /sdcard/Movies/fixture.mp4 >/dev/null 2>&1
+adb push /tmp/ci/fixture.mp4 /sdcard/Movies/fixture.mp4 2>&1 | tr -d '\r' | tail -1
+DSZ=$(r "stat -c %s /sdcard/Movies/fixture.mp4")
+[ "$DSZ" = "$FSZ" ] || { echo "-- FAIL: the push did not land on the device ($DSZ vs $FSZ)"; exit 1; }
+echo "-- on the device: /sdcard/Movies/fixture.mp4 $DSZ bytes"
+echo "-- Movies now holds: [$(r 'ls -l /sdcard/Movies' | tr '\n' ' ')]"
+
+say "2: through the dialogs to the library"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+sleep 15
+ATLIB=""; DIALOGS=""
+for i in $(seq 1 20); do
+  dump step >/dev/null 2>&1 || { sleep 3; continue; }
+  L=$(texts step)
+  if echo "$L" | grep -qaiE 'folders|playlists|albums|artists'; then ATLIB=1; echo "-- [$i] the library is up: [$(echo "$L" | head -c 160)]"; break; fi
+  FIRST=$(echo "$L" | tr '|' '\n' | grep -av '^$' | head -1 | head -c 70)
+  if LAB=$(ans step); then
+    DIALOGS="$DIALOGS | «$FIRST» -> $LAB"
+    echo "-- [$i] dismissed «$FIRST» with «$LAB»"
+    sleep 4; continue
+  fi
+  echo "-- [$i] no known control on: [$FIRST]"
+  sleep 3
+done
+echo "-- dialogs dismissed, in order: [$DIALOGS ]"
+[ -z "$ATLIB" ] && { echo '-- FAIL: the app never reached the library'; echo "-- last screen: [$(texts step | head -c 400)]"; exit 1; }
+
+say "3: Movies, the file, the player"
+if tap_any step 'Movies' >/dev/null 2>&1 || { dump step >/dev/null 2>&1; tap_any step 'Movies' >/dev/null 2>&1; }; then
+  sleep 5
+  dump folder >/dev/null 2>&1
+  echo "-- inside Movies: [$(texts folder | head -c 300)]"
+  tap_any folder 'fixture.mp4' 'fixture' >/dev/null 2>&1 || { XY=$(first_row folder); [ -n "$XY" ] && { echo "-- tap $XY (first row)"; adb shell input tap $XY >/dev/null 2>&1; }; }
+  sleep 12
+  dump player >/dev/null 2>&1
+  if LAB=$(ans player); then echo "-- dismissed «$(texts player | tr '|' '\n' | grep -av '^$' | head -1)» with «$LAB»"; sleep 3; dump player >/dev/null 2>&1; fi
+  echo "-- the player: [$(texts player | head -c 300)]"
+  echo "-- its time text: [$(texts player | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  sleep 5; dump playerB >/dev/null 2>&1
+  echo "-- five seconds later: [$(texts playerB | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  echo "-- window: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
+else
+  echo '-- FAIL: no Movies row on the library'; exit 1
+fi
+
+say "4: Cut, from the library's Me tab"
+adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+sleep 10
+dump lib2 >/dev/null 2>&1
+if LAB=$(ans lib2); then echo "-- dismissed «$(texts lib2 | tr '|' '\n' | grep -av '^$' | head -1)» with «$LAB»"; sleep 3; dump lib2 >/dev/null 2>&1; fi
+echo "-- back in the library: [$(texts lib2 | head -c 220)]"
+tap_any lib2 'Me' >/dev/null 2>&1 || echo '-- no Me tab on the library'
+sleep 5
+dump me1 >/dev/null 2>&1
+echo "-- the Me tab: [$(texts me1 | head -c 400)]"
+if ! tap_any me1 'Cut' >/dev/null 2>&1; then
+  for cand in 'More' 'Menu' 'More options' 'Open menu' 'Settings'; do
+    tap_any me1 "$cand" >/dev/null 2>&1 && { echo "-- the drawer opened with «$cand»"; break; }
+  done
+  sleep 5
+  dump me2 >/dev/null 2>&1
+  echo "-- after the opener: [$(texts me2 | head -c 400)]"
+  tap_any me2 'Cut' >/dev/null 2>&1 || echo '-- no Cut label on the Me screen or its drawer'
+fi
+sleep 10
+dump cut >/dev/null 2>&1
+echo "-- the cut screen: [$(texts cut | head -c 500)]"
+echo '-- the cut screen, node by node:'
+grep -ao 'text="[^"]*"' "$UI/cut.xml" | sed 's/text="//; s/"$//' | grep -av '^$' | head -25 | sed 's/^/   /'
+if tap_any cut 'Save' 'Done' 'Export' 'Trim' 'Cut' 'حفظ' 'قص'; then
+  sleep 25
+  echo "-- after the save: [$(texts cut | head -c 300)]"
+  echo '-- files now:'
+  r "ls -lt /sdcard/Movies /sdcard/Download /sdcard/Movies/Vudzy 2>/dev/null" | head -10
+else
+  echo '-- no save control carried a label on the cut screen'
+fi
+
+say "5: the output"
+OUTF=$(r "ls -1t /sdcard/Movies/*.mp4 /sdcard/Download/*.mp4 /sdcard/Movies/Vudzy/*.mp4 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
+[ -z "$OUTF" ] && OUTF=$(r "find /sdcard -name '*.mp4' -mmin -15 2>/dev/null" | grep -v 'fixture.mp4' | head -1)
+if [ -n "$OUTF" ]; then
+  echo "-- the file the cut wrote: $OUTF ($(r "stat -c %s '$OUTF'" 2>/dev/null) bytes)"
+  adb pull "$OUTF" /tmp/ci/cut.mp4 >/dev/null 2>&1 && echo "-- pulled $(stat -c %s /tmp/ci/cut.mp4) bytes sha256=$(sha256sum /tmp/ci/cut.mp4 | cut -d' ' -f1)"
+  echo "-- ffprobe: [$(ffprobe -v error -show_entries format=duration,format_name -show_entries stream=codec_name,width,height -of default=nw=1 /tmp/ci/cut.mp4 2>&1 | tr '\n' ' ')]"
+  ffmpeg -v error -y -i /tmp/ci/cut.mp4 -frames:v 1 /tmp/ci/cut-first.png 2>/tmp/ci/ff.err
+  echo "-- first frame: [$(stat -c %s /tmp/ci/cut-first.png 2>/dev/null || echo none) bytes] [$(head -2 /tmp/ci/ff.err | tr '\n' ' ')]"
+  [ -s /tmp/ci/cut-first.png ] && echo "B64 cutfirst.png $(base64 -w0 /tmp/ci/cut-first.png)"
+  r "am start -a android.intent.action.VIEW -d file://$OUTF -t video/*" >/dev/null 2>&1
+  sleep 12
+  dump cutplay >/dev/null 2>&1
+  echo "-- the player on the cut: [$(texts cutplay | head -c 260)]"
+  echo "-- its time text: [$(texts cutplay | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+  sleep 5
+  dump cutplay2 >/dev/null 2>&1
+  echo "-- five seconds later: [$(texts cutplay2 | grep -aoE '[0-9]+:[0-9]{2}' | tr '\n' ' ')]"
+else
+  echo '-- NOT MEASURED: no output file from a cut was found on the device'
+fi
+echo "-- fatal lines: [$(r logcat -d -v brief 2>/dev/null | grep -aE 'FATAL EXCEPTION|ANR in app\.vd' | tail -5 | tr '\n' '|' | head -c 500)]"
+echo '===== done ====='
