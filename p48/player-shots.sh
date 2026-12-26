@@ -93,7 +93,10 @@ say "0: the device and the apk"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 echo "-- screen: [$(r wm size | tr '\n' ' ')] [$(r wm density | tr '\n' ' ')]"
 echo "-- apk: $(stat -c %s "$APK" 2>/dev/null || echo missing) bytes sha256=$(sha256sum "$APK" 2>/dev/null | cut -d' ' -f1)"
-[ -z "$PKG" ] && PKG=$( (command -v aapt >/dev/null && aapt dump badging "$APK" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p") || echo "")
+if [ -z "$PKG" ]; then
+  AAPT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+  [ -n "$AAPT" ] && PKG=$("$AAPT" dump badging "$APK" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+fi
 [ -z "$PKG" ] && { echo '-- FAIL: the package name could not be read from the apk'; exit 1; }
 echo "-- package: $PKG"
 
