@@ -104,26 +104,34 @@ fi
 echo "-- package: $PKG"
 
 say "1: the clips on the device, so the library has something to list"
-have_samples=0
-if [ -n "${VUDZY_RW_TOKEN:-}" ]; then
-  for v in sample-aac sample-ac3; do
-    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN}" \
-        -o "/tmp/ci/$v.mp4" "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/$v.mp4"; then
-      echo "-- got ci/$v.mp4 ($(stat -c %s /tmp/ci/$v.mp4) bytes)"
-      have_samples=1
-    else
-      echo "-- ci/$v.mp4 could not be fetched"
+fetch_clip() { # $1 = local name, then the remote names to try in order
+  local local_name=$1; shift
+  local cand
+  for cand in "$@"; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:-}" \
+        -o "/tmp/ci/$local_name" "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/$cand" 2>/dev/null; then
+      echo "-- got ci/$cand as $local_name ($(stat -c %s /tmp/ci/$local_name) bytes)"; return 0
     fi
   done
+  echo "-- none of these could be fetched for $local_name: $*"; return 1
+}
+if [ -n "${VUDZY_RW_TOKEN:-}" ]; then
+  fetch_clip sample-aac.mp4 sample-aac.mp4 sample-aac-7f31c8fc.mp4
+  fetch_clip sample-ac3.mp4 sample-ac3.mp4 sample-ac3-b0bc6ea3.mp4
 else
   echo '-- no token in the emulator job, so the builder clips cannot be fetched'
 fi
-if [ "$have_samples" = 0 ] && command -v ffmpeg >/dev/null 2>&1; then
-  echo '-- falling back to generated clips'
-  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:duration=20 \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/sample-aac.mp4 2>&1 | tail -1
-  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x8A1E5A:duration=20:size=1920x1080:rate=30,drawtext=text='AC3 audio':fontcolor=white:fontsize=64:x=80:y=480" \
-    -f lavfi -i sine=frequency=440:duration=20 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -b:a 192k -shortest /tmp/ci/sample-ac3.mp4 2>&1 | tail -1
+if command -v ffmpeg >/dev/null 2>&1; then
+  if [ ! -s /tmp/ci/sample-aac.mp4 ]; then
+    echo '-- making a stand-in for the aac clip'
+    ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=1280x720:rate=30 -f lavfi -i sine=frequency=440:duration=20 \
+      -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/sample-aac.mp4 2>&1 | tail -1
+  fi
+  if [ ! -s /tmp/ci/sample-ac3.mp4 ]; then
+    echo '-- making a stand-in for the ac3 clip'
+    ffmpeg -y -loglevel error -f lavfi -i "color=c=0x8A1E5A:duration=20:size=1280x720:rate=30" \
+      -f lavfi -i sine=frequency=440:duration=20 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -b:a 192k -shortest /tmp/ci/sample-ac3.mp4 2>&1 | tail -1
+  fi
 fi
 for v in sample-aac sample-ac3; do
   [ -s "/tmp/ci/$v.mp4" ] || { echo "-- $v.mp4 is missing, not pushed"; continue; }
