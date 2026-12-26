@@ -82,8 +82,8 @@ if [ ! -f "$KS" ]; then
     || { echo '-- FAIL: the rig key could not be made'; exit 1; }
   echo '-- a rig key was made for this run (it is not any app release key)'
 fi
-"$ZA" -p 4 -f "$APK" "$OUT/aligned.apk" >/dev/null 2>&1
-"$BT" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$OUT/$PKG_LABEL.apk" "$OUT/aligned.apk" >/dev/null 2>&1 \
+"$ZA" -p 4 -f "$APK" /tmp/aligned.apk >/dev/null 2>&1
+"$BT" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android --out "$OUT/$PKG_LABEL.apk" /tmp/aligned.apk >/dev/null 2>&1 \
   || { echo '-- FAIL: the apk could not be signed'; exit 1; }
 echo "-- the certificate on the apk we ship to the rig:"
 "$BT" verify --print-certs "$OUT/$PKG_LABEL.apk" 2>&1 | grep -iE 'SHA-256 digest|Signer' | sed 's/^/   /'
