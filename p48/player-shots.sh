@@ -92,9 +92,19 @@ launch() {
   sleep ${1:-14}
 }
 
-say "0: the device and the apk"
+say "0: the device, the gate, and the apk"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
+r "wm size 1080x1920" >/dev/null 2>&1
+r "wm density 420" >/dev/null 2>&1
+sleep 3
+GOT=$(r wm size | grep -oE '[0-9]+x[0-9]+' | tail -1)
+DEN=$(r wm density | grep -oE '[0-9]+' | tail -1)
+echo "-- resolution gate: wm size=$GOT density=$DEN"
 echo "-- screen: [$(r wm size | tr '\n' ' ')] [$(r wm density | tr '\n' ' ')]"
+if [ "$GOT" != "1080x1920" ]; then
+  echo "-- FAIL: the emulator reports [$GOT] at [$DEN], not 1080x1920 at 420"
+  exit 1
+fi
 echo "-- apk: $(stat -c %s "$APK" 2>/dev/null || echo missing) bytes sha256=$(sha256sum "$APK" 2>/dev/null | cut -d' ' -f1)"
 if [ -z "$PKG" ]; then
   AAPT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
