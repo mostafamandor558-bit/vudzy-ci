@@ -125,11 +125,13 @@ fetch_clip() { # $1 = local name, then the remote names to try in order
   done
   echo "-- none of these could be fetched for $local_name: $*"; return 1
 }
-if [ -n "${VUDZY_RW_TOKEN:-}" ]; then
+if [ -s /tmp/ci/sample-aac.mp4 ] && [ -s /tmp/ci/sample-ac3.mp4 ]; then
+  echo '-- both clips came with the artifact'
+elif [ -n "${VUDZY_RW_TOKEN:-}" ]; then
   fetch_clip sample-aac.mp4 sample-aac.mp4 sample-aac-7f31c8fc.mp4
   fetch_clip sample-ac3.mp4 sample-ac3.mp4 sample-ac3-b0bc6ea3.mp4
 else
-  echo '-- no token in the emulator job, so the builder clips cannot be fetched'
+  echo '-- no clips in the artifact and no token to fetch them'
 fi
 if command -v ffmpeg >/dev/null 2>&1; then
   if [ ! -s /tmp/ci/sample-aac.mp4 ]; then
