@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Put the freshly built app on the emulator and photograph what it actually shows.
 #
-# The app is new, so nothing here knows its screens in advance: every tap is the label read out of the
-# live dump, and a screen that is not there is reported as NOT MEASURED instead of being guessed at.
-# No BACK key is ever pressed - the app is relaunched instead, the way a person would reopen it.
+# Written for the Vudzy Player source handoff (library + player), but it never assumes a screen exists:
+# every tap is a label read out of the live dump, and a screen that is not there is reported as
+# NOT MEASURED instead of being guessed at. No BACK key is pressed - the app is relaunched instead,
+# the way a person would reopen it.
 set -uo pipefail
 
 OUT=/tmp/ci
@@ -23,7 +24,7 @@ shot() {
     sleep 4
   done
   if [ -s "$f" ]; then
-    echo "-- shot $lab: $(stat -c %s "$f") bytes (full size)"
+    echo "-- shot $lab: $(stat -c %s "$f") bytes"
     echo "-- B64 $lab begin $(stat -c %s "$f") bytes"
     base64 -w 0 "$f" | fold -w 200 | sed "s/^/B64 $lab /"
     echo; echo "-- B64 $lab end"
@@ -48,44 +49,38 @@ dump() {
 texts() { [ -s "$OUT/ui/$1.xml" ] || { echo '<no dump>'; return; }
   grep -ao 'text="[^"]*"' "$OUT/ui/$1.xml" | sed 's/^text="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'; }
 
-tap_label() {
-  local lab=$1 want=$2 xy
-  xy=$(python3 - "$OUT/ui/$lab.xml" "$want" <<'PYT'
-import re, sys
-xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-want = sys.argv[2]
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    tx = re.search(r'\btext="([^"]*)"', t); d = re.search(r'\bcontent-desc="([^"]*)"', t)
-    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not b: continue
-    for lab in ((tx.group(1) if tx else ''), (d.group(1) if d else '')):
-        if lab and lab.strip() == want.strip():
-            x1, y1, x2, y2 = (int(v) for v in b.groups())
-            print('%d %d' % ((x1 + x2) // 2, (y1 + y2) // 2)); raise SystemExit(0)
-raise SystemExit(1)
-PYT
-)
-  [ -z "$xy" ] && { echo "-- no node carries the label «$want»"; return 1; }
-  echo "-- tap $xy «$want»"; adb shell input tap $xy >/dev/null 2>&1
-}
+descs() { [ -s "$OUT/ui/$1.xml" ] || { echo '<no dump>'; return; }
+  grep -ao 'content-desc="[^"]*"' "$OUT/ui/$1.xml" | sed 's/^content-desc="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'; }
 
-# The first clickable node whose label looks like the thing asked for; prints the label or nothing.
-find_label() { # $1 = dump, $2 = a python regex over the label
-  python3 - "$OUT/ui/$1.xml" "$2" <<'PYF'
+# Tap the first node whose text or content-desc matches the regex (and is clickable, unless told otherwise).
+tap_match() {
+  local lab=$1 pat=$2 anyclick=${3:-clickable}
+  local xy
+  xy=$(python3 - "$OUT/ui/$lab.xml" "$pat" "$anyclick" <<'PYT'
 import re, sys
 xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
 pat = re.compile(sys.argv[2], re.I)
-skip = {'رجوع', 'back', 'رجوع ', 'إغلاق', 'close'}
+need_click = sys.argv[3] == 'clickable'
+skip = {'back', 'رجوع'}
 for m in re.finditer(r'<node\b[^>]*>', xml):
     t = m.group(0)
-    if 'clickable="true"' not in t: continue
-    tx = re.search(r'\btext="([^"]*)"', t); d = re.search(r'\bcontent-desc="([^"]*)"', t)
-    for lab in ((tx.group(1) if tx else ''), (d.group(1) if d else '')):
-        if lab and lab.strip() and lab.strip() not in skip and pat.search(lab):
-            print(lab.strip()); raise SystemExit(0)
+    if need_click and 'clickable="true"' not in t: continue
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    if not b: continue
+    labels = []
+    for key in ('text', 'content-desc'):
+        mm = re.search(r'\b%s="([^"]*)"' % key, t)
+        if mm: labels.append(mm.group(1))
+    for lab in labels:
+        if lab and lab.strip() and lab.strip().lower() not in skip and pat.search(lab):
+            x1, y1, x2, y2 = (int(v) for v in b.groups())
+            print('%d %d|%s' % ((x1 + x2) // 2, (y1 + y2) // 2, lab.strip())); raise SystemExit(0)
 raise SystemExit(1)
-PYF
+PYT
+)
+  [ -z "$xy" ] && { echo "-- nothing on screen matches /$pat/"; return 1; }
+  echo "-- tap $(echo "$xy" | cut -d'|' -f1) «$(echo "$xy" | cut -d'|' -f2)»"
+  adb shell input tap $(echo "$xy" | cut -d'|' -f1) >/dev/null 2>&1
 }
 
 launch() {
@@ -102,86 +97,70 @@ echo "-- apk: $(stat -c %s "$APK" 2>/dev/null || echo missing) bytes sha256=$(sh
 [ -z "$PKG" ] && { echo '-- FAIL: the package name could not be read from the apk'; exit 1; }
 echo "-- package: $PKG"
 
-# A real video on the device, so a library that lists local media has something to show.
+say "1: two real videos on the device, so the library has something to list"
 if command -v ffmpeg >/dev/null 2>&1; then
-  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=640x360:rate=25 -f lavfi -i sine=frequency=440:duration=20 \
+  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=40:size=640x360:rate=25 -f lavfi -i sine=frequency=440:duration=40 \
     -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/fixture.mp4 2>&1 | tail -1
-  adb push /tmp/ci/fixture.mp4 /sdcard/Movies/fixture.mp4 >/dev/null 2>&1 && echo '-- a 20s test video is in /sdcard/Movies/fixture.mp4'
-  r "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/fixture.mp4" >/dev/null 2>&1
+  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x1E5AA8:duration=40:size=640x360:rate=25,drawtext=text='second clip':fontcolor=white:fontsize=28:x=40:y=160" \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p /tmp/ci/second.mp4 2>&1 | tail -1
+  for v in fixture second; do
+    adb push "/tmp/ci/$v.mp4" "/sdcard/Movies/$v.mp4" >/dev/null 2>&1 \
+      && echo "-- /sdcard/Movies/$v.mp4 pushed ($(stat -c %s /tmp/ci/$v.mp4) bytes)" \
+      || echo "-- the $v video would not push"
+    r "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/$v.mp4" >/dev/null 2>&1
+  done
+  r "content query --uri content://media/external/video/media --projection _display_name" 2>/dev/null | head -5
+else
+  echo '-- NOT MEASURED: no ffmpeg on the runner, so no test video could be made'
 fi
 
-say "1: install and first launch"
+say "2: install, and the first thing a person sees"
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- an older copy was removed' || echo '-- nothing was installed before this'
 adb install -r "$APK" 2>&1 | tr -d '\r' | tail -2
 echo "-- installed versionCode=$(r dumpsys package "$PKG" | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)"
 launch 16
 echo "-- the window: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
 echo "-- the app process: [$(r pidof $PKG)]"
-dump 01-launch && { echo "-- the first screen says: [$(texts 01-launch)]"; }
-shot 01-launch
+dump 01-first && echo "-- the first screen says: [$(texts 01-first)]"
+shot 01-first
 
-say "2: the library"
-LIB=$(find_label 01-launch 'مكتب|فيديوهات|المكتبة|library|videos|الأخيرة|recent')
-if [ -n "$LIB" ]; then
-  if tap_label 01-launch "$LIB"; then sleep 8; dump 02-library && { echo "-- the library says: [$(texts 02-library)]"; }; shot 02-library; fi
+say "3: the library, with the permission actually granted"
+r "pm grant $PKG android.permission.READ_MEDIA_VIDEO"
+r "pm grant $PKG android.permission.READ_EXTERNAL_STORAGE" >/dev/null 2>&1
+echo "-- granted: [$(r dumpsys package "$PKG" | grep -m3 -E 'READ_MEDIA_VIDEO|READ_EXTERNAL_STORAGE' | tr -s ' ' | tr '\n' ' ')]"
+launch 16
+dump 02-library && echo "-- the library says: [$(texts 02-library)]"
+shot 02-library
+
+say "4: the toolbar menu (this app has no settings screen; this is what it has)"
+tap_match 02-library 'More options|overflow|خيارات|المزيد' && { sleep 3; dump 03-menu && echo "-- the menu says: [$(texts 03-menu)]"; shot 03-menu; }
+
+say "5: a video playing"
+launch 16
+dump 05-list >/dev/null 2>&1
+if tap_match 05-list 'fixture|\.mp4' ; then
+  sleep 4; dump 04-player && echo "-- the player says: [$(texts 04-player)] desc: [$(descs 04-player)]"
+  shot 04-player
+  sleep 8
+  dump 04b-player && echo "-- the player 8s later says: [$(texts 04b-player)]"
+  shot 04b-player-later
 else
-  echo '-- no library control on the first screen; the first screen is what it is'
-  cp "$OUT/ui/01-launch.xml" "$OUT/ui/02-library.xml" 2>/dev/null || true
+  echo '-- NOT MEASURED: nothing in the list could be opened'
 fi
 
-say "3: a video playing"
-if [ -s "$OUT/ui/02-library.xml" ]; then
-  VID=$(find_label 02-library 'fixture|\.mp4|فيديو')
-  [ -z "$VID" ] && VID=$(python3 - "$OUT/ui/02-library.xml" <<'PYV'
-import re, sys
-xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    if 'clickable="true"' not in t: continue
-    tx = re.search(r'\btext="([^"]*)"', t)
-    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not tx or not b: continue
-    v = tx.group(1).strip()
-    if v and len(v) > 2:
-        print(v); raise SystemExit(0)
-raise SystemExit(1)
-PYV
-)
-  if [ -n "$VID" ] && tap_label 02-library "$VID"; then
-    sleep 10
-    dump 03-player && { echo "-- the player says: [$(texts 03-player)]"; }
-    shot 03-player
-    sleep 6
-    shot 03b-player-later
-  else
-    echo '-- NOT MEASURED: nothing on the library screen could be opened as a video'
+say "6: the other language"
+launch 16
+dump 06-home >/dev/null 2>&1
+if tap_match 06-home 'More options|overflow|خيارات|المزيد'; then
+  sleep 3; dump 06-menu >/dev/null 2>&1
+  if tap_match 06-menu 'English|العربية|^ar$|^en$'; then
+    sleep 8; dump 06-library-other && echo "-- after the switch it says: [$(texts 06-library-other)]"
+    shot 06-library-other
   fi
 fi
 
-say "4: the settings"
-launch 12
-dump 04-home >/dev/null 2>&1
-SET=$(find_label 04-home 'إعداد|settings|ضبط')
-if [ -n "$SET" ]; then
-  if tap_label 04-home "$SET"; then sleep 8; dump 04-settings && { echo "-- the settings say: [$(texts 04-settings)]"; }; shot 04-settings; fi
-else
-  echo '-- NOT MEASURED: no settings control was found on the screen it opened with'
-fi
-
-say "5: one more screen"
-launch 12
-dump 05-home >/dev/null 2>&1
-echo "-- the labels on the opening screen: [$(texts 05-home)]"
-MORE=$(find_label 05-home 'معلومات|حول|about|مساعدة|help|مجلد|folders|حساب|account')
-if [ -n "$MORE" ] && [ "$MORE" != "$SET" ]; then
-  if tap_label 05-home "$MORE"; then sleep 8; dump 05-more && { echo "-- that screen says: [$(texts 05-more)]"; }; shot 05-more; fi
-else
-  echo '-- no separate extra screen was found; the opening screen is photographed twice instead'
-  shot 05-again
-fi
-
-say "6: what this run saw"
-for l in 01-launch 02-library 03-player 03b-player-later 04-settings 05-more 05-again; do
+say "7: what this run saw"
+for l in 01-first 02-library 03-menu 04-player 04b-player-later 06-library-other; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
