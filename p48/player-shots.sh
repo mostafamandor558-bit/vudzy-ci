@@ -155,10 +155,20 @@ r "content query --uri content://media/external/video/media --projection _displa
 
 say "2: install, and the first thing a person sees"
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- an older copy was removed' || echo '-- nothing was installed before this'
-adb install -r "$APK" 2>&1 | tr -d '\r' | tail -2
+INSTALL=$(adb install -r "$APK" 2>&1 | tr -d '\r'); echo "$INSTALL" | tail -3
+if ! echo "$INSTALL" | grep -q '^Success'; then
+  echo "-- FAIL: the apk did not install, so there is nothing to photograph"
+  echo "-- the apk was: $(stat -c %s "$APK") bytes sha256=$(sha256sum "$APK" | cut -d' ' -f1)"
+  exit 1
+fi
 echo "-- installed versionCode=$(r dumpsys package "$PKG" | grep -m1 -oE 'versionCode=[0-9]+' | cut -d= -f2)"
 launch 16
-echo "-- the window: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
+FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
+echo "-- the window: $FOCUS"
+case "$FOCUS" in
+  *"$PKG"*) ;;
+  *) echo "-- FAIL: the app is not in front after launch, the window is: $FOCUS"; exit 1 ;;
+esac
 echo "-- the app process: [$(r pidof $PKG)]"
 dump 01-first && echo "-- the first screen says: [$(texts 01-first)]"
 shot 01-first
