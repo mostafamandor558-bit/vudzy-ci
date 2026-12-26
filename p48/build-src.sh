@@ -95,4 +95,19 @@ if [ -n "$AAPT_BIN" ]; then
 else
   echo '   (no aapt on this runner, so the apk was not read back)'
 fi
+say "4: the sample clips, carried in the artifact so the emulator job does not fetch them itself"
+fetch_clip() {
+  local local_name=$1; shift
+  local cand
+  for cand in "$@"; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:-}" \
+        -o "/tmp/ci/$local_name" "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/$cand"; then
+      echo "-- got ci/$cand as $local_name ($(stat -c %s /tmp/ci/$local_name) bytes)"; return 0
+    fi
+  done
+  echo "-- could not fetch $local_name from ci/ (tried: $*)"; return 1
+}
+fetch_clip sample-aac.mp4 sample-aac.mp4 sample-aac-7f31c8fc.mp4 || true
+fetch_clip sample-ac3.mp4 sample-ac3.mp4 sample-ac3-b0bc6ea3.mp4 || true
+
 echo '===== build done ====='
