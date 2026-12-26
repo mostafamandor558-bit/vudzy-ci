@@ -89,5 +89,10 @@ echo "-- the certificate on the apk we ship to the rig:"
 "$BT" verify --print-certs "$OUT/$PKG_LABEL.apk" 2>&1 | grep -iE 'SHA-256 digest|Signer' | sed 's/^/   /'
 echo "-- signed apk: $OUT/$PKG_LABEL.apk ($(stat -c %s "$OUT/$PKG_LABEL.apk") bytes) sha256=$(sha256sum "$OUT/$PKG_LABEL.apk" | cut -d' ' -f1)"
 echo "-- package and version the apk declares:"
-"${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt dump badging "$OUT/$PKG_LABEL.apk" 2>/dev/null | grep -m2 -E "^package|launchable-activity" | sed 's/^/   /'
+AAPT_BIN=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+if [ -n "$AAPT_BIN" ]; then
+  "$AAPT_BIN" dump badging "$OUT/$PKG_LABEL.apk" 2>/dev/null | grep -m2 -E "^package|launchable-activity" | sed 's/^/   /'
+else
+  echo '   (no aapt on this runner, so the apk was not read back)'
+fi
 echo '===== build done ====='
