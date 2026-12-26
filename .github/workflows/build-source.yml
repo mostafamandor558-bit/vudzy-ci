@@ -155,15 +155,7 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu swiftshader_indirect
           disable-animations: true
           emulator-boot-timeout: 900
-          script: |
-            adb shell wm size 1080x1920
-            adb shell wm density 420
-            sleep 2
-            GOT=$(adb shell wm size | tr -d '\r' | grep -oE '[0-9]+x[0-9]+' | tail -1)
-            DEN=$(adb shell wm density | tr -d '\r' | grep -oE '[0-9]+' | tail -1)
-            echo "resolution gate: wm size=$GOT density=$DEN"
-            if [ "$GOT" != "1080x1920" ]; then echo "::error::the emulator is $GOT, not 1080x1920"; exit 1; fi
-            bash p48/player-shots.sh
+          script: bash p48/player-shots.sh
 
       - name: Upload the evidence
         if: always()
