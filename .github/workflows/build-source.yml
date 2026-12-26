@@ -82,6 +82,7 @@ jobs:
           path: |
             /tmp/ci/*.apk
             /tmp/ci/build-*.log
+            /tmp/ci/sample-*.mp4
           retention-days: 3
           if-no-files-found: warn
 
