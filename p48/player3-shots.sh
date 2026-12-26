@@ -170,6 +170,17 @@ FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
 echo "-- the window: $FOCUS"
 case "$FOCUS" in
   *"$PKG"*) ;;
+  *ermission*|*GrantPermissions*)
+    echo '-- a runtime permission dialog came up, which is itself a screen he will meet'
+    dump 01b-permission && echo "-- the dialog says: [$(texts 01b-permission)]"; shot 01b-permission
+    tap_match 01b-permission 'السماح|Allow|موافق|أثناء استخدام|While using' || echo '-- no allow button matched'
+    sleep 5
+    FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
+    echo "-- the window after allowing: $FOCUS"
+    case "$FOCUS" in
+      *"$PKG"*) ;;
+      *) echo "-- FAIL: the app is not in front after the permission dialog: $FOCUS"; exit 1 ;;
+    esac ;;
   *) echo "-- FAIL: the app is not in front after launch, the window is: $FOCUS"; exit 1 ;;
 esac
 dump 01-first && echo "-- the first screen says: [$(texts 01-first)]"
@@ -226,7 +237,7 @@ fi
 echo "-- the PIN folder is not touched: it needs a code I do not have, so it is not photographed"
 
 say "8: what this run saw"
-for l in 01-first 02-allfiles 02b-allfiles-after 03-library 04-folders 05-more 08-inner; do
+for l in 01-first 01b-permission 02-allfiles 02b-allfiles-after 03-library 04-folders 05-more 08-inner; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
