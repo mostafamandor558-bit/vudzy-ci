@@ -18,6 +18,10 @@ on:
         description: 'package name (optional; read from the apk when empty)'
         required: false
         default: ''
+      shots:
+        description: 'which shot script to run (p48/player-shots.sh unless the app needs another walk)'
+        required: false
+        default: 'p48/player-shots.sh'
 
 permissions:
   contents: read
@@ -155,7 +159,7 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none -gpu swiftshader_indirect
           disable-animations: true
           emulator-boot-timeout: 900
-          script: bash p48/player-shots.sh
+          script: bash ${{ inputs.shots }}
 
       - name: Upload the evidence
         if: always()
