@@ -65,6 +65,7 @@ xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
 pat = re.compile(sys.argv[2], re.I)
 need_click = sys.argv[3] == 'clickable'
 skip = {'back', 'رجوع'}
+hits = []
 for m in re.finditer(r'<node\b[^>]*>', xml):
     t = m.group(0)
     if need_click and 'clickable="true"' not in t: continue
@@ -77,8 +78,13 @@ for m in re.finditer(r'<node\b[^>]*>', xml):
     for lab in labels:
         if lab and lab.strip() and lab.strip().lower() not in skip and pat.search(lab):
             x1, y1, x2, y2 = (int(v) for v in b.groups())
-            print('%d %d|%s' % ((x1 + x2) // 2, (y1 + y2) // 2, lab.strip())); raise SystemExit(0)
-raise SystemExit(1)
+            hits.append(((x2 - x1) * (y2 - y1), (x1 + x2) // 2, (y1 + y2) // 2, lab.strip()))
+            break
+if not hits:
+    raise SystemExit(1)
+hits.sort(key=lambda h: -h[0])
+area, cx, cy, lab = hits[0]
+print('%d %d|%s' % (cx, cy, lab))
 PYT
 )
   [ -z "$xy" ] && { echo "-- nothing on screen matches /$pat/"; return 1; }
