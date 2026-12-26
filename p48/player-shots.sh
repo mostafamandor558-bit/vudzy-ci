@@ -193,10 +193,19 @@ else
   echo '-- NOT MEASURED: no overflow button on the library screen'
 fi
 
+say "4b: the sort sheet"
+launch 14
+dump 04b-home >/dev/null 2>&1
+if tap_match 04b-home 'ترتيب|sort|فرز'; then
+  sleep 4; dump 04b-sort && echo "-- the sort sheet says: [$(texts 04b-sort)]"; shot 04b-sort
+else
+  echo '-- NOT MEASURED: no sort button on the toolbar'
+fi
+
 say "5: a clip playing, the AAC one"
 launch 16
 dump 05-list >/dev/null 2>&1
-if tap_match 05-list 'sample-aac|sample_aac'; then
+if tap_match 05-list 'sample-aac|sample_aac' any; then
   sleep 5; dump 05-player && echo "-- the player says: [$(texts 05-player)] desc: [$(descs 05-player)]"
   shot 05-player
   sleep 7
@@ -208,7 +217,7 @@ fi
 say "6: the AC3 clip - the picture should play while the sound does not"
 launch 16
 dump 06-list >/dev/null 2>&1
-if tap_match 06-list 'sample-ac3|sample_ac3'; then
+if tap_match 06-list 'sample-ac3|sample_ac3' any; then
   sleep 6; dump 06-player && echo "-- the AC3 player says: [$(texts 06-player)] desc: [$(descs 06-player)]"
   shot 06-ac3
   sleep 5
@@ -223,6 +232,7 @@ launch 16
 dump 07-home >/dev/null 2>&1
 if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
   sleep 3; dump 07-menu >/dev/null 2>&1
+  echo "-- the second menu says: [$(texts 07-menu)]"
   if tap_match 07-menu 'English|العربية'; then
     sleep 8; dump 07-library-other && echo "-- after the switch it says: [$(texts 07-library-other)]"
     shot 07-library-other
@@ -232,7 +242,7 @@ if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
 fi
 
 say "8: what this run saw"
-for l in 01-first 02-library 03-menu 04-settings 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
+for l in 01-first 02-library 03-menu 04-settings 04b-sort 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
