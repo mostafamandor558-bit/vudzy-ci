@@ -99,11 +99,13 @@ echo "-- package: $PKG"
 
 say "1: two real videos on the device, so the library has something to list"
 if command -v ffmpeg >/dev/null 2>&1; then
-  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=40:size=640x360:rate=25 -f lavfi -i sine=frequency=440:duration=40 \
+  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:duration=20 \
     -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/fixture.mp4 2>&1 | tail -1
-  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x1E5AA8:duration=40:size=640x360:rate=25,drawtext=text='second clip':fontcolor=white:fontsize=28:x=40:y=160" \
+  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x1E5AA8:duration=20:size=1920x1080:rate=30,drawtext=text='second clip':fontcolor=white:fontsize=64:x=80:y=480" \
     -c:v libx264 -preset veryfast -pix_fmt yuv420p /tmp/ci/second.mp4 2>&1 | tail -1
-  for v in fixture second; do
+  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x8A1E5A:duration=20:size=1920x1080:rate=30,drawtext=text='AC3 audio':fontcolor=white:fontsize=64:x=80:y=480" \
+    -f lavfi -i sine=frequency=440:duration=20 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -b:a 192k -shortest /tmp/ci/ac3clip.mp4 2>&1 | tail -1
+  for v in fixture second ac3clip; do
     adb push "/tmp/ci/$v.mp4" "/sdcard/Movies/$v.mp4" >/dev/null 2>&1 \
       && echo "-- /sdcard/Movies/$v.mp4 pushed ($(stat -c %s /tmp/ci/$v.mp4) bytes)" \
       || echo "-- the $v video would not push"
