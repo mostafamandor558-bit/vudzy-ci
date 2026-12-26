@@ -169,6 +169,17 @@ FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
 echo "-- the window: $FOCUS"
 case "$FOCUS" in
   *"$PKG"*) ;;
+  *ermission*|*GrantPermissions*)
+    echo '-- a runtime permission dialog came up, which is itself a screen a person meets'
+    dump 01b-permission && echo "-- the dialog says: [$(texts 01b-permission)]"; shot 01b-permission
+    tap_match 01b-permission 'Allow|السماح|موافق|While using|أثناء استخدام' || echo '-- no allow button matched'
+    sleep 5
+    FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
+    echo "-- the window after allowing: $FOCUS"
+    case "$FOCUS" in
+      *"$PKG"*) ;;
+      *) echo "-- FAIL: the app is not in front after the permission dialog: $FOCUS"; exit 1 ;;
+    esac ;;
   *) echo "-- FAIL: the app is not in front after launch, the window is: $FOCUS"; exit 1 ;;
 esac
 echo "-- the app process: [$(r pidof $PKG)]"
@@ -244,7 +255,7 @@ if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
 fi
 
 say "8: what this run saw"
-for l in 01-first 02-library 03-menu 04-settings 04b-sort 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
+for l in 01-first 01b-permission 02-library 03-menu 04-settings 04b-sort 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
