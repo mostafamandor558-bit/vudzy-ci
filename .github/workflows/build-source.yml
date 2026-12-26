@@ -146,6 +146,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           APP_PACKAGE: ${{ inputs.package }}
+          VUDZY_RW_TOKEN: ${{ secrets.VUDZY_RW_TOKEN }}
         with:
           api-level: 33
           target: google_apis
