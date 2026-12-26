@@ -125,11 +125,13 @@ fetch_clip() { # $1 = local name, then the remote names to try in order
   done
   echo "-- none of these could be fetched for $local_name: $*"; return 1
 }
-if [ -n "${VUDZY_RW_TOKEN:-}" ]; then
+if [ -s /tmp/ci/sample-aac.mp4 ] && [ -s /tmp/ci/sample-ac3.mp4 ]; then
+  echo '-- both clips came with the artifact'
+elif [ -n "${VUDZY_RW_TOKEN:-}" ]; then
   fetch_clip sample-aac.mp4 sample-aac.mp4 sample-aac-7f31c8fc.mp4
   fetch_clip sample-ac3.mp4 sample-ac3.mp4 sample-ac3-b0bc6ea3.mp4
 else
-  echo '-- no token in the emulator job, so the builder clips cannot be fetched'
+  echo '-- no clips in the artifact and no token to fetch them'
 fi
 if command -v ffmpeg >/dev/null 2>&1; then
   if [ ! -s /tmp/ci/sample-aac.mp4 ]; then
@@ -191,11 +193,13 @@ r "am start -a android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION -d packag
 sleep 6
 dump 02-allfiles && echo "-- that screen says: [$(texts 02-allfiles)] desc: [$(descs 02-allfiles)]"
 shot 02-allfiles
-if tap_match 02-allfiles 'السماح بإدارة|Allow management|Allow all|السماح بكل|تفعيل|Allow'; then
-  sleep 4; dump 02b-allfiles-after && echo "-- after tapping: [$(texts 02b-allfiles-after)]"; shot 02b-allfiles-after
+if tap_match 02-allfiles 'Switch' any; then
+  sleep 4; dump 02b-allfiles-after && echo "-- after tapping the switch: [$(texts 02b-allfiles-after)]"; shot 02b-allfiles-after
+else
+  echo '-- no switch node was in that screen dump'
 fi
 echo "-- the grant as the system records it: [$(r appops get $PKG MANAGE_EXTERNAL_STORAGE | tr -s ' ')]"
-r "appops set $PKG MANAGE_EXTERNAL_STORAGE allow" >/dev/null 2>&1
+r "appops set --uid $PKG MANAGE_EXTERNAL_STORAGE allow" >/dev/null 2>&1
 r "pm grant $PKG android.permission.READ_MEDIA_VIDEO" >/dev/null 2>&1
 r "pm grant $PKG android.permission.READ_MEDIA_IMAGES" >/dev/null 2>&1
 r "pm grant $PKG android.permission.READ_EXTERNAL_STORAGE" >/dev/null 2>&1
@@ -216,7 +220,7 @@ fi
 say "6: the more tab"
 launch 14
 dump 06-home >/dev/null 2>&1
-if tap_match 06-home 'المزيد|More'; then
+if tap_match 06-home '^(المزيد|More)$'; then
   sleep 7; dump 05-more && echo "-- the more tab says: [$(texts 05-more)]"; shot 05-more
 else
   echo '-- NOT MEASURED: no more tab on the bottom bar'
@@ -225,7 +229,7 @@ fi
 say "7: one screen inside, without a PIN"
 launch 14
 dump 07-home >/dev/null 2>&1
-if tap_match 07-home 'المزيد|More'; then
+if tap_match 07-home '^(المزيد|More)$'; then
   sleep 6; dump 07-more >/dev/null 2>&1
   echo "-- the more tab lists: [$(texts 07-more)]"
   if tap_match 07-more 'سلة المحذوفات|Recycle|Trash|قوائم التشغيل|Playlists|مدير الملفات|File manager|الملفات|Files'; then
