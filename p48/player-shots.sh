@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Put the freshly built app on the emulator and photograph what it actually shows.
 #
-# Written for the Vudzy Player source handoff (library + player), but it never assumes a screen exists:
-# every tap is a label read out of the live dump, and a screen that is not there is reported as
-# NOT MEASURED instead of being guessed at. No BACK key is pressed - the app is relaunched instead,
-# the way a person would reopen it.
+# Written for the Vudzy Player source handoffs. It never assumes a screen exists: every tap is a label
+# read out of the live dump, and a screen that is not there is reported as NOT MEASURED instead of being
+# guessed at. No BACK key is pressed - the app is relaunched instead, the way a person would reopen it.
+#
+# The two sample clips (AAC and AC3) come from ci/ of the private repo when a token is present, so the
+# picture is made from the builder's own files and not from anything this rig invented. Without a token
+# it falls back to generated clips so the library is never empty.
 set -uo pipefail
 
 OUT=/tmp/ci
@@ -97,27 +100,40 @@ if [ -z "$PKG" ]; then
   AAPT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
   [ -n "$AAPT" ] && PKG=$("$AAPT" dump badging "$APK" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
 fi
-[ -z "$PKG" ] && { echo '-- FAIL: the package name could not be read from the apk'; exit 1; }
+[ -z "$PKG" ] && { echo '-- FAIL: the package name could not be read from the apk and none was given'; exit 1; }
 echo "-- package: $PKG"
 
-say "1: two real videos on the device, so the library has something to list"
-if command -v ffmpeg >/dev/null 2>&1; then
-  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:duration=20 \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/fixture.mp4 2>&1 | tail -1
-  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x1E5AA8:duration=20:size=1920x1080:rate=30,drawtext=text='second clip':fontcolor=white:fontsize=64:x=80:y=480" \
-    -c:v libx264 -preset veryfast -pix_fmt yuv420p /tmp/ci/second.mp4 2>&1 | tail -1
-  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x8A1E5A:duration=20:size=1920x1080:rate=30,drawtext=text='AC3 audio':fontcolor=white:fontsize=64:x=80:y=480" \
-    -f lavfi -i sine=frequency=440:duration=20 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -b:a 192k -shortest /tmp/ci/ac3clip.mp4 2>&1 | tail -1
-  for v in fixture second ac3clip; do
-    adb push "/tmp/ci/$v.mp4" "/sdcard/Movies/$v.mp4" >/dev/null 2>&1 \
-      && echo "-- /sdcard/Movies/$v.mp4 pushed ($(stat -c %s /tmp/ci/$v.mp4) bytes)" \
-      || echo "-- the $v video would not push"
-    r "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/$v.mp4" >/dev/null 2>&1
+say "1: the clips on the device, so the library has something to list"
+have_samples=0
+if [ -n "${VUDZY_RW_TOKEN:-}" ]; then
+  for v in sample-aac sample-ac3; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN}" \
+        -o "/tmp/ci/$v.mp4" "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/$v.mp4"; then
+      echo "-- got ci/$v.mp4 ($(stat -c %s /tmp/ci/$v.mp4) bytes)"
+      have_samples=1
+    else
+      echo "-- ci/$v.mp4 could not be fetched"
+    fi
   done
-  r "content query --uri content://media/external/video/media --projection _display_name" 2>/dev/null | head -5
 else
-  echo '-- NOT MEASURED: no ffmpeg on the runner, so no test video could be made'
+  echo '-- no token in the emulator job, so the builder clips cannot be fetched'
 fi
+if [ "$have_samples" = 0 ] && command -v ffmpeg >/dev/null 2>&1; then
+  echo '-- falling back to generated clips'
+  ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=20:size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:duration=20 \
+    -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest /tmp/ci/sample-aac.mp4 2>&1 | tail -1
+  ffmpeg -y -loglevel error -f lavfi -i "color=c=0x8A1E5A:duration=20:size=1920x1080:rate=30,drawtext=text='AC3 audio':fontcolor=white:fontsize=64:x=80:y=480" \
+    -f lavfi -i sine=frequency=440:duration=20 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a ac3 -b:a 192k -shortest /tmp/ci/sample-ac3.mp4 2>&1 | tail -1
+fi
+for v in sample-aac sample-ac3; do
+  [ -s "/tmp/ci/$v.mp4" ] || { echo "-- $v.mp4 is missing, not pushed"; continue; }
+  adb push "/tmp/ci/$v.mp4" "/sdcard/Movies/$v.mp4" >/dev/null 2>&1 \
+    && echo "-- /sdcard/Movies/$v.mp4 pushed ($(stat -c %s /tmp/ci/$v.mp4) bytes)" \
+    || echo "-- $v.mp4 would not push"
+  r "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Movies/$v.mp4" >/dev/null 2>&1
+done
+echo "-- what MediaStore holds now:"
+r "content query --uri content://media/external/video/media --projection _display_name" 2>/dev/null | head -6
 
 say "2: install, and the first thing a person sees"
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- an older copy was removed' || echo '-- nothing was installed before this'
@@ -137,35 +153,58 @@ launch 16
 dump 02-library && echo "-- the library says: [$(texts 02-library)]"
 shot 02-library
 
-say "4: the toolbar menu (this app has no settings screen; this is what it has)"
-tap_match 02-library 'More options|overflow|خيارات|المزيد' && { sleep 3; dump 03-menu && echo "-- the menu says: [$(texts 03-menu)]"; shot 03-menu; }
-
-say "5: a video playing"
-launch 16
-dump 05-list >/dev/null 2>&1
-if tap_match 05-list 'fixture|\.mp4' ; then
-  sleep 4; dump 04-player && echo "-- the player says: [$(texts 04-player)] desc: [$(descs 04-player)]"
-  shot 04-player
-  sleep 8
-  dump 04b-player && echo "-- the player 8s later says: [$(texts 04b-player)]"
-  shot 04b-player-later
+say "4: the toolbar menu, and a settings screen if the app has one"
+if tap_match 02-library 'More options|overflow|خيارات|المزيد'; then
+  sleep 3; dump 03-menu && echo "-- the menu says: [$(texts 03-menu)]"; shot 03-menu
+  if tap_match 03-menu 'إعداد|settings|ضبط'; then
+    sleep 6; dump 04-settings && echo "-- the settings say: [$(texts 04-settings)]"; shot 04-settings
+  else
+    echo '-- NOT MEASURED: no settings item in the menu'
+  fi
 else
-  echo '-- NOT MEASURED: nothing in the list could be opened'
+  echo '-- NOT MEASURED: no overflow button on the library screen'
 fi
 
-say "6: the other language"
+say "5: a clip playing, the AAC one"
 launch 16
-dump 06-home >/dev/null 2>&1
-if tap_match 06-home 'More options|overflow|خيارات|المزيد'; then
-  sleep 3; dump 06-menu >/dev/null 2>&1
-  if tap_match 06-menu 'English|العربية|^ar$|^en$'; then
-    sleep 8; dump 06-library-other && echo "-- after the switch it says: [$(texts 06-library-other)]"
-    shot 06-library-other
+dump 05-list >/dev/null 2>&1
+if tap_match 05-list 'sample-aac|sample_aac'; then
+  sleep 5; dump 05-player && echo "-- the player says: [$(texts 05-player)] desc: [$(descs 05-player)]"
+  shot 05-player
+  sleep 7
+  dump 05b-player >/dev/null 2>&1; shot 05b-player-later
+else
+  echo '-- NOT MEASURED: the AAC clip is not in the list to open'
+fi
+
+say "6: the AC3 clip - the picture should play while the sound does not"
+launch 16
+dump 06-list >/dev/null 2>&1
+if tap_match 06-list 'sample-ac3|sample_ac3'; then
+  sleep 6; dump 06-player && echo "-- the AC3 player says: [$(texts 06-player)] desc: [$(descs 06-player)]"
+  shot 06-ac3
+  sleep 5
+  echo "-- any toast or complaint on screen: [$(r dumpsys window | grep -m2 -iE 'Toast|mCurrentFocus' | tr -s ' ' | tr '\n' '|')]"
+  shot 06b-ac3-later
+else
+  echo '-- NOT MEASURED: the AC3 clip is not in the list to open'
+fi
+
+say "7: the other language, if the app offers one"
+launch 16
+dump 07-home >/dev/null 2>&1
+if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
+  sleep 3; dump 07-menu >/dev/null 2>&1
+  if tap_match 07-menu 'English|العربية'; then
+    sleep 8; dump 07-library-other && echo "-- after the switch it says: [$(texts 07-library-other)]"
+    shot 07-library-other
+  else
+    echo '-- NOT MEASURED: no language item in the menu'
   fi
 fi
 
-say "7: what this run saw"
-for l in 01-first 02-library 03-menu 04-player 04b-player-later 06-library-other; do
+say "8: what this run saw"
+for l in 01-first 02-library 03-menu 04-settings 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
