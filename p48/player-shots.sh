@@ -64,7 +64,7 @@ import re, sys
 xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
 pat = re.compile(sys.argv[2], re.I)
 need_click = sys.argv[3] == 'clickable'
-skip = {'back', 'رجوع'}
+skip = {'back', 'Ø±Ø¬ÙØ¹'}
 hits = []
 for m in re.finditer(r'<node\b[^>]*>', xml):
     t = m.group(0)
@@ -88,7 +88,7 @@ print('%d %d|%s' % (cx, cy, lab))
 PYT
 )
   [ -z "$xy" ] && { echo "-- nothing on screen matches /$pat/"; return 1; }
-  echo "-- tap $(echo "$xy" | cut -d'|' -f1) «$(echo "$xy" | cut -d'|' -f2)»"
+  echo "-- tap $(echo "$xy" | cut -d'|' -f1) Â«$(echo "$xy" | cut -d'|' -f2)Â»"
   adb shell input tap $(echo "$xy" | cut -d'|' -f1) >/dev/null 2>&1
 }
 
@@ -178,7 +178,7 @@ case "$FOCUS" in
   *ermission*|*GrantPermissions*)
     echo '-- a runtime permission dialog came up, which is itself a screen a person meets'
     dump 01b-permission && echo "-- the dialog says: [$(texts 01b-permission)]"; shot 01b-permission
-    tap_match 01b-permission 'Allow|السماح|موافق|While using|أثناء استخدام' || echo '-- no allow button matched'
+    tap_match 01b-permission 'Allow|Ø§ÙØ³ÙØ§Ø­|ÙÙØ§ÙÙ|While using|Ø£Ø«ÙØ§Ø¡ Ø§Ø³ØªØ®Ø¯Ø§Ù' || echo '-- no allow button matched'
     sleep 5
     FOCUS=$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')
     echo "-- the window after allowing: $FOCUS"
@@ -201,9 +201,9 @@ dump 02-library && echo "-- the library says: [$(texts 02-library)]"
 shot 02-library
 
 say "4: the toolbar menu, and a settings screen if the app has one"
-if tap_match 02-library 'More options|overflow|خيارات|المزيد'; then
+if tap_match 02-library 'More options|overflow|Ø®ÙØ§Ø±Ø§Øª|Ø§ÙÙØ²ÙØ¯'; then
   sleep 3; dump 03-menu && echo "-- the menu says: [$(texts 03-menu)]"; shot 03-menu
-  if tap_match 03-menu 'إعداد|settings|ضبط'; then
+  if tap_match 03-menu 'Ø¥Ø¹Ø¯Ø§Ø¯|settings|Ø¶Ø¨Ø·'; then
     sleep 6; dump 04-settings && echo "-- the settings say: [$(texts 04-settings)]"; shot 04-settings
   else
     echo '-- NOT MEASURED: no settings item in the menu'
@@ -215,7 +215,7 @@ fi
 say "4b: the sort sheet"
 launch 14
 dump 04b-home >/dev/null 2>&1
-if tap_match 04b-home 'ترتيب|sort|فرز'; then
+if tap_match 04b-home 'ØªØ±ØªÙØ¨|sort|ÙØ±Ø²'; then
   sleep 4; dump 04b-sort && echo "-- the sort sheet says: [$(texts 04b-sort)]"; shot 04b-sort
 else
   echo '-- NOT MEASURED: no sort button on the toolbar'
@@ -242,6 +242,11 @@ dump 05-player && echo "-- the player says: [$(texts 05-player)] desc: [$(descs 
 shot 05-player
 sleep 7
 dump 05b-player >/dev/null 2>&1; shot 05b-player-later
+echo '-- tapping the middle of the picture to see whether the controls come back'
+r "input tap 540 960" >/dev/null 2>&1
+sleep 1
+dump 05c-player >/dev/null 2>&1 && echo "-- after the tap the player says: [$(texts 05c-player)] desc: [$(descs 05c-player)]"
+shot 05c-controls
 
 say "6: the AC3 clip - the picture should play while the sound does not"
 launch 16
@@ -269,10 +274,10 @@ shot 06b-ac3-later
 say "7: the other language, if the app offers one"
 launch 16
 dump 07-home >/dev/null 2>&1
-if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
+if tap_match 07-home 'More options|overflow|Ø®ÙØ§Ø±Ø§Øª|Ø§ÙÙØ²ÙØ¯'; then
   sleep 3; dump 07-menu >/dev/null 2>&1
   echo "-- the second menu says: [$(texts 07-menu)]"
-  if tap_match 07-menu 'English|العربية'; then
+  if tap_match 07-menu 'English|Ø§ÙØ¹Ø±Ø¨ÙØ©'; then
     sleep 8; dump 07-library-other && echo "-- after the switch it says: [$(texts 07-library-other)]"
     shot 07-library-other
   else
@@ -281,7 +286,7 @@ if tap_match 07-home 'More options|overflow|خيارات|المزيد'; then
 fi
 
 say "8: what this run saw"
-for l in 01-first 01b-permission 02-library 03-menu 04-settings 04b-sort 05-player 05b-player-later 06-ac3 06b-ac3-later 07-library-other; do
+for l in 01-first 01b-permission 02-library 03-menu 04-settings 04b-sort 05-player 05b-player-later 05c-controls 06-ac3 06b-ac3-later 07-library-other; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- the app process at the end: [$(r pidof $PKG)]"
