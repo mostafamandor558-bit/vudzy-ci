@@ -224,27 +224,47 @@ fi
 say "5: a clip playing, the AAC one"
 launch 16
 dump 05-list >/dev/null 2>&1
+opened=0
 if tap_match 05-list 'sample-aac|sample_aac' any; then
-  sleep 5; dump 05-player && echo "-- the player says: [$(texts 05-player)] desc: [$(descs 05-player)]"
-  shot 05-player
-  sleep 7
-  dump 05b-player >/dev/null 2>&1; shot 05b-player-later
-else
-  echo '-- NOT MEASURED: the AAC clip is not in the list to open'
+  sleep 5; dump 05-player >/dev/null 2>&1
+  if [ -s "$OUT/ui/05-player.xml" ] && ! grep -qa 'Video Library' "$OUT/ui/05-player.xml"; then opened=1; fi
 fi
+if [ "$opened" = 0 ]; then
+  echo '-- the tap did not leave the list, so the clip is opened the way another app would open it'
+  ID=$(r "content query --uri content://media/external/video/media --projection _id:_display_name" | grep -m1 'sample-aac' | sed -E 's/.*_id=([0-9]+).*/\1/')
+  echo "-- the media id for sample-aac: [$ID]"
+  r "am force-stop $PKG" >/dev/null 2>&1; sleep 2
+  r "am start -a android.intent.action.VIEW -d content://media/external/video/media/$ID -t video/mp4" >/dev/null 2>&1
+  sleep 9
+fi
+echo "-- the window now: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
+dump 05-player && echo "-- the player says: [$(texts 05-player)] desc: [$(descs 05-player)]"
+shot 05-player
+sleep 7
+dump 05b-player >/dev/null 2>&1; shot 05b-player-later
 
 say "6: the AC3 clip - the picture should play while the sound does not"
 launch 16
 dump 06-list >/dev/null 2>&1
+opened=0
 if tap_match 06-list 'sample-ac3|sample_ac3' any; then
-  sleep 6; dump 06-player && echo "-- the AC3 player says: [$(texts 06-player)] desc: [$(descs 06-player)]"
-  shot 06-ac3
-  sleep 5
-  echo "-- any toast or complaint on screen: [$(r dumpsys window | grep -m2 -iE 'Toast|mCurrentFocus' | tr -s ' ' | tr '\n' '|')]"
-  shot 06b-ac3-later
-else
-  echo '-- NOT MEASURED: the AC3 clip is not in the list to open'
+  sleep 5; dump 06-player >/dev/null 2>&1
+  if [ -s "$OUT/ui/06-player.xml" ] && ! grep -qa 'Video Library' "$OUT/ui/06-player.xml"; then opened=1; fi
 fi
+if [ "$opened" = 0 ]; then
+  echo '-- the tap did not leave the list, so the AC3 clip is opened through a VIEW intent'
+  ID=$(r "content query --uri content://media/external/video/media --projection _id:_display_name" | grep -m1 'sample-ac3' | sed -E 's/.*_id=([0-9]+).*/\1/')
+  echo "-- the media id for sample-ac3: [$ID]"
+  r "am force-stop $PKG" >/dev/null 2>&1; sleep 2
+  r "am start -a android.intent.action.VIEW -d content://media/external/video/media/$ID -t video/mp4" >/dev/null 2>&1
+  sleep 9
+fi
+echo "-- the window now: $(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')"
+dump 06-player && echo "-- the AC3 player says: [$(texts 06-player)]"
+shot 06-ac3
+sleep 5
+echo "-- any toast or complaint on screen: [$(r dumpsys window | grep -m2 -iE 'Toast|mCurrentFocus' | tr -s ' ' | tr '\n' '|')]"
+shot 06b-ac3-later
 
 say "7: the other language, if the app offers one"
 launch 16
