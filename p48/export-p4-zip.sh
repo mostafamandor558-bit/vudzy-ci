@@ -6,7 +6,10 @@ OUT=/tmp/ci
 mkdir -p "$OUT/two"
 
 pull() { # $1 = artifact id, $2 = expected sha256, $3 = tag
-  local art=$1 want=$2 tag=$3 dir="$OUT/two/$tag" code got apk
+  local art=$1
+  local want=$2
+  local tag=$3
+  local dir="$OUT/two/$tag" code got apk
   mkdir -p "$dir"
   for tok in "${VUDZY_RW_TOKEN:-}" "${GITHUB_TOKEN:-}"; do
     [ -z "$tok" ] && continue
