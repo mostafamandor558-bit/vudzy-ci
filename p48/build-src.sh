@@ -15,6 +15,36 @@ ZIP_URL="https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/ma
 say() { echo; echo "===== $* ====="; }
 mkdir -p "$OUT"
 
+# GitHub's raw host answered 503 for this token twice in a row, so the same file
+# is also asked for through the API's raw media type, which lives on another
+# host. Two tries each, API first; the first one that returns bytes wins.
+ci_fetch() { # $1 = file name inside ci/  $2 = where to put it
+  local p=$1
+  local o=$2
+  local i
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" \
+        -H 'Accept: application/vnd.github.raw' -o "$o" \
+        "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/contents/ci/${p}?ref=main"; then
+      echo "-- fetched $p through the api: $(stat -c %s "$o") bytes"
+      return 0
+    fi
+    echo "-- api try $i for $p returned $?"
+    sleep 3
+  done
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o "$o" \
+        "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/${p}"; then
+      echo "-- fetched $p through raw: $(stat -c %s "$o") bytes"
+      return 0
+    fi
+    echo "-- raw try $i for $p returned $?"
+    sleep 3
+  done
+  return 1
+}
+
+
 say "0: the toolchain this runner already has"
 echo "-- java: $(java -version 2>&1 | head -1)"
 echo "-- ANDROID_HOME: [${ANDROID_HOME:-unset}]  SDK_ROOT: [${ANDROID_SDK_ROOT:-unset}]"
@@ -23,8 +53,8 @@ echo "-- gradle on PATH: [$(command -v gradle || echo none)]"
 
 say "1: the source zip"
 rm -rf "$WORK"; mkdir -p "$WORK"
-if ! curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o /tmp/ci/src.zip "$ZIP_URL"; then
-  echo "-- FAIL: the zip could not be downloaded from $ZIP_URL"; exit 1
+if ! ci_fetch "$SRC_ZIP" /tmp/ci/src.zip; then
+  echo "-- FAIL: the zip could not be downloaded from ci/$SRC_ZIP (the api and raw both refused)"; exit 1
 fi
 echo "-- $(stat -c %s /tmp/ci/src.zip) bytes, sha256=$(sha256sum /tmp/ci/src.zip | cut -d' ' -f1)"
 unzip -q -o /tmp/ci/src.zip -d "$WORK" || { echo '-- FAIL: the zip would not unpack'; exit 1; }

@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Is there sound, or only a decoder?
+# Does the Scores app poll, and how much does it cost?
 #
-# The question is not whether the player configured an audio path; it is whether decoded PCM is actually
-# reaching the mixer while the clip plays. So each clip is played and the device is asked the same
-# questions twice, six seconds apart: AudioFlinger's own track list and its frame counters, the audio
-# service's view of STREAM_MUSIC, and the codec service's view of the decoder. A counter that moves
-# between the two samples is the evidence; a still frame of the picture is not.
+# Three questions, each with its own minute: does the matches tab poll at all and how often, does the
+# live match screen poll too, and how many bytes the app pulls while it does. The follow tap is made on
+# the match screen's own "تابع" button, because the star in the list has no accessible name.
 set -uo pipefail
 
 OUT=/tmp/ci
@@ -15,6 +13,35 @@ mkdir -p "$OUT/ui" "$OUT/shots"
 
 say() { echo; echo "===== $* ====="; }
 r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
+
+# GitHub's raw host answered 503 for this token twice in a row, so the same file
+# is also asked for through the API's raw media type, which lives on another
+# host. Two tries each, API first; the first one that returns bytes wins.
+ci_fetch() { # $1 = file name inside ci/  $2 = where to put it
+  local p=$1
+  local o=$2
+  local i
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" \
+        -H 'Accept: application/vnd.github.raw' -o "$o" \
+        "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/contents/ci/${p}?ref=main"; then
+      echo "-- fetched $p through the api: $(stat -c %s "$o") bytes"
+      return 0
+    fi
+    echo "-- api try $i for $p returned $?"
+    sleep 3
+  done
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o "$o" \
+        "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/${p}"; then
+      echo "-- fetched $p through raw: $(stat -c %s "$o") bytes"
+      return 0
+    fi
+    echo "-- raw try $i for $p returned $?"
+    sleep 3
+  done
+  return 1
+}
 
 shot() {
   local lab=$1 f="$OUT/shots/$1.png" sz
@@ -111,10 +138,8 @@ echo "-- resolution: [$(r wm size | tail -1)]"
 
 say "1: the unsigned apk, signed with this rig's key"
 RAW=/tmp/ci/scores-unsigned.apk
-code=$(curl -sL -o "$RAW" -w '%{http_code}' -H "Authorization: token ${VUDZY_RW_TOKEN:-}" \
-  "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/scores-vc91b-unsigned.apk")
-echo "-- fetched: http $code, $(stat -c %s "$RAW" 2>/dev/null || echo 0) bytes sha256=$(sha256sum "$RAW" 2>/dev/null | cut -d' ' -f1)"
-[ -s "$RAW" ] || { echo '-- FAIL: the apk did not come down'; exit 1; }
+ci_fetch scores-vc91b-unsigned.apk "$RAW" || { echo '-- FAIL: the apk did not come down from ci/ (the api and raw both refused)'; exit 1; }
+echo "-- signed source apk: $(stat -c %s "$RAW") bytes sha256=$(sha256sum "$RAW" | cut -d' ' -f1)"
 SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 ZA=$(ls -1 "$SDK"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
 BT=$(ls -1 "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
