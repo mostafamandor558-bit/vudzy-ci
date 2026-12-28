@@ -59,6 +59,7 @@ shot() {
 
 dump() {
   local lab=$1
+  local i
   for i in 1 2 3; do
     adb shell uiautomator dump /sdcard/d.xml >/dev/null 2>&1
     adb pull /sdcard/d.xml "$OUT/ui/$lab.xml" >/dev/null 2>&1
@@ -203,10 +204,10 @@ shot 03b-followed
 say "5: the detail screen for a full minute, while the match is in play"
 DT0=$(date +%H:%M:%S)
 D1=$(uid_bytes $UID_APP); echo "-- netstats at the start of the detail minute: [$D1] (at $DT0)"
-for i in 1 2 3 4 5; do
-  dump "06-frame-$i" >/dev/null 2>&1
-  echo "-- frame $i: [$(texts 06-frame-$i | cut -c1-140)]"
-  shot "06-frame-$i"
+for n in 1 2 3 4 5; do
+  dump "06-frame-$n" >/dev/null 2>&1
+  echo "-- frame $n: [$(texts 06-frame-$n | cut -c1-140)]"
+  shot "06-frame-$n"
   sleep 3
 done
 sleep 42
@@ -240,10 +241,13 @@ echo "-- the states seen: [$(live_since "$TT0" | grep -aoE 'state=[a-z]+' | sort
 echo "-- hot on/off lines: [$(live_log | grep -aE 'hot on|hot off' | tr '\n' '|')]"
 
 say "7: HOME, and whether it stops"
+H0=$(date +%H:%M:%S)
 adb shell input keyevent KEYCODE_HOME >/dev/null 2>&1
-sleep 15
-echo "-- poll lines in the last 200 log lines after HOME: $(r "logcat -d -t 200 -s VudzyLive" | grep -ac 'poll #')"
-echo "-- detail lines in the last 200 log lines after HOME: $(r "logcat -d -t 200 -s VudzyLive" | grep -ac 'detail ')"
+sleep 20
+echo "-- the clock at HOME was $H0"
+echo "-- poll lines written since HOME: $(live_since "$H0" | grep -ac 'poll #')"
+echo "-- detail lines written since HOME: $(live_since "$H0" | grep -ac 'detail ')"
+echo "-- the last lines of any kind:"
 r "logcat -d -t 200 -s VudzyLive" | tail -8 | sed 's/^/   /'
 
 say "8: what this run saw"
