@@ -90,9 +90,9 @@ cat /tmp/ci/t121.0 /tmp/ci/t121.1 /tmp/ci/t121.2 > /tmp/ci/tube121-unsigned.apk
 echo "-- vc121 unsigned: $(stat -c %s /tmp/ci/tube121-unsigned.apk) bytes sha256=$(sha256sum /tmp/ci/tube121-unsigned.apk | cut -d' ' -f1)"
 echo "-- vc121 expected: 62429761 bytes sha256=a33806a05174b75c97d124a4aa75ce2badb02b4cc1864f58882035c03fdb8afa"
 
-ci_fetch 'tube-vc122-x86 (3).part00' /tmp/ci/t122.0 || { echo '-- FAIL: vc122 part 0 did not come down'; exit 1; }
-ci_fetch 'tube-vc122-x86 (3).part01' /tmp/ci/t122.1 || { echo '-- FAIL: vc122 part 1 did not come down'; exit 1; }
-ci_fetch 'tube-vc122-x86 (3).part02' /tmp/ci/t122.2 || { echo '-- FAIL: vc122 part 2 did not come down'; exit 1; }
+ci_fetch 'tube-vc122-x86.part00' /tmp/ci/t122.0 || { echo '-- FAIL: vc122 part 0 did not come down'; exit 1; }
+ci_fetch 'tube-vc122-x86.part01' /tmp/ci/t122.1 || { echo '-- FAIL: vc122 part 1 did not come down'; exit 1; }
+ci_fetch 'tube-vc122-x86.part02' /tmp/ci/t122.2 || { echo '-- FAIL: vc122 part 2 did not come down'; exit 1; }
 cat /tmp/ci/t122.0 /tmp/ci/t122.1 /tmp/ci/t122.2 > /tmp/ci/tube122-unsigned.apk
 echo "-- vc122 unsigned: $(stat -c %s /tmp/ci/tube122-unsigned.apk) bytes sha256=$(sha256sum /tmp/ci/tube122-unsigned.apk | cut -d' ' -f1)"
 echo "-- vc122 expected: 62432185 bytes sha256=01f751df578a1bf04ca0f632cb11359738d7eee552a94c90500ad0b8eef4378e"
