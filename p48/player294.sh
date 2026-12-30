@@ -226,6 +226,7 @@ if [ -n "$OLD" ]; then
   # the vc293 screens are taken here, before the upgrade, so the playback screen has a real before/after pair
   adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
   sleep 12
+  cleardlg
   dump OLD1-home >/dev/null 2>&1
   echo "-- vc293 home: [$(texts OLD1-home | cut -c1-500)]"
   shot OLD1-home
@@ -260,12 +261,30 @@ fi
 echo "-- after: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
 if ! r "dumpsys package $PKG" | grep -aq 'versionCode=294'; then echo "-- FAIL: vc294 is not installed"; exit 1; fi
 r "appops set $PKG RUN_IN_BACKGROUND allow" >/dev/null 2>&1
-r "pm grant $PKG android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1
+for perm in android.permission.POST_NOTIFICATIONS android.permission.READ_MEDIA_AUDIO android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_IMAGES android.permission.READ_EXTERNAL_STORAGE; do
+  r "pm grant $PKG $perm" >/dev/null 2>&1 && echo "   granted $perm"
+done
+cleardlg() { # tap through a system prompt that is covering the app, up to 3 times
+  local i
+  for i in 1 2 3; do
+    dump DLG >/dev/null 2>&1
+    if texts DLG | grep -qaE "Allow|Don.t allow|السماح|سماح|موافقة|اسمح|access music|access photos"; then
+      echo "-- a system prompt is up: [$(texts DLG | cut -c1-180)]"
+      shot "DLG-$i"
+      tap_text DLG "^Allow$|السماح|اسمح|موافقة" >/dev/null 2>&1 || adb shell input keyevent 4 >/dev/null 2>&1
+      sleep 3
+    else
+      echo "-- no system prompt is in the way"
+      return 0
+    fi
+  done
+}
 r "logcat -c" >/dev/null 2>&1
 
 say "2: it opens"
 echo "-- monkey says: [$(adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1 2>&1 | tail -2 | tr '\n' ' ')]"
 sleep 12
+cleardlg
 dump P1-home >/dev/null 2>&1
 echo "-- the home screen: [$(texts P1-home | cut -c1-800)]"
 echo "-- alive: [$(alive)]  foreground: [$(fg)]"
