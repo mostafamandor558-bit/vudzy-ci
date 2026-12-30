@@ -217,10 +217,20 @@ shot R5-pilgrim
 say "5: the same corruption with no backup at all, to see what the failure message says"
 r "am force-stop $PKG" >/dev/null 2>&1; sleep 3
 echo "-- the backups before they are removed:"; r "ls -l /data/data/$PKG/files/autobackup/ 2>/dev/null" | sed 's/^/   /'
+echo "-- the backups it wrote before they were removed (size): [$(r "ls -l /data/data/$PKG/files/autobackup/" 2>/dev/null | tr -s ' ' | cut -d' ' -f5,9 | tr '\n' ' ')]"
 r "rm -f /data/data/$PKG/files/autobackup/*" >/dev/null 2>&1
 echo "-- the backups now: [$(r "ls /data/data/$PKG/files/autobackup/ 2>/dev/null" | tr '\n' ' ')]"
 SIZE=$(r "stat -c %s /data/data/$PKG/databases/alnour.db" | tr -d ' ')
+if [ -z "$SIZE" ]; then
+  echo "-- there is no live alnour.db after the recovery, so one is made first by opening the app"
+  launch 22
+  r "am force-stop $PKG" >/dev/null 2>&1; sleep 4
+  SIZE=$(r "stat -c %s /data/data/$PKG/databases/alnour.db" | tr -d ' ')
+fi
 echo "-- the database is [$SIZE] bytes"
+if [ -z "$SIZE" ] || [ "$SIZE" -lt 1024 ]; then
+  echo "-- NOT MEASURED: there is no database file big enough to corrupt, so the no-backup path is not tested here"
+else
 r "head -c $SIZE /dev/urandom > /data/data/$PKG/databases/alnour.db"
 r "logcat -c" >/dev/null 2>&1
 launch 26
@@ -236,6 +246,7 @@ shot R7-after-nobackup
 echo "-- every file kept after the failure:"; db_dir
 echo "-- the unreadable copies it kept:"; r "ls -l /data/data/$PKG/databases/ | grep -a unreadable" | sed 's/^/   /' 
 echo "-- does the failure message name a file: [$(texts R6-nobackup | grep -ao 'unreadable[^ |]*' | head -2 | tr '\n' ' ')]"
+fi
 
 say "6: what this run saw"
 for l in R1-home-before R1b-home R2-dialog R3-home-after R4-pilgrims R5-pilgrim R6-nobackup R7-after-nobackup; do
