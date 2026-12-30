@@ -157,6 +157,45 @@ bar() { # what the bottom bar calls itself
   echo "-- the bottom bar's own words: [$(grep -ao 'content-desc="[^"]*"' "$OUT/ui/BAR.xml" 2>/dev/null | sed 's/^content-desc="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|')]"
 }
 
+#!/usr/bin/env bash
+# vudzy cinema 1.0.1 (vc2) - the parts lists the user complained about. Four searches, each opened,
+# the parts read off the screen, plus the in-app update check and the crash count.
+set -uo pipefail
+OUT=/tmp/ci
+mkdir -p "$OUT/ui" "$OUT/shots"
+PKG=app.vd.cinema
+TX_SEARCH=403
+TX_SET=940
+FIELD_Y=270
+
+parts() { # $1 = dump label: the part rows the screen is showing, in order
+  local xml="$OUT/ui/$1.xml"
+  [ -s "$xml" ] || { echo "   <no dump>"; return; }
+  python3 - "$xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+rows = []
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    tx = re.search(r'\btext="([^"]*)"', t)
+    if not tx or not tx.group(1).strip(): continue
+    v = tx.group(1).strip()
+    rows.append(v)
+seen = []
+for v in rows:
+    if v not in seen: seen.append(v)
+print('   ' + ' | '.join(seen))
+PYT
+}
+
+installed_ok() { # the package manager can lag a second behind a Success install
+  local i
+  for i in 1 2 3 4 5 6; do
+    if r "pm list packages" | grep -aqF "$PKG" || r "dumpsys package $PKG" | grep -aq versionCode; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
 
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
@@ -164,98 +203,174 @@ r "wm size 1080x1920" >/dev/null 2>&1
 r "wm density 420" >/dev/null 2>&1
 r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
 r "settings put system user_rotation 0" >/dev/null 2>&1
+r "svc wifi enable" >/dev/null 2>&1
 sleep 3
-echo "-- resolution: [$(r wm size | tail -1)]"
 
 say "1: the build"
 echo "-- /tmp/ci/app.apk: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
 echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
-adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- removed an older copy' || echo '-- nothing was installed on this device'
-adb install -r /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "5dc855b8cd1ddaf6f0cde42a7fed5308bdb8682ed1c72c9dc4f5b6277da4190d" ]; then
+  echo "-- FAIL: the apk that came down is not the vc2 the parent sent (5dc855b8...190d)"; exit 1
+fi
+# an apk that came down unsigned cannot install: it is signed here with a throwaway rig key.
+# the sha256 the parent sent is checked BEFORE this, so the build under test is still the one he named.
+BT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+ZA=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+if [ -z "$BT" ]; then echo "-- FAIL: apksigner is not on this runner"; exit 1; fi
+if "$BT" verify /tmp/ci/app.apk >/dev/null 2>&1; then
+  echo "-- the apk already carries a signature; nothing to add"
+else
+  keytool -genkeypair -keystore /tmp/ci/rig.jks -storepass android -keypass android -alias rig \
+    -dname "CN=Instinct Rig,O=Instinct,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1 \
+    || { echo "-- FAIL: the rig key could not be made"; exit 1; }
+  if [ -n "$ZA" ]; then "$ZA" -p 4 -f /tmp/ci/app.apk /tmp/ci/aligned.apk >/dev/null 2>&1 && mv /tmp/ci/aligned.apk /tmp/ci/app.apk; fi
+  "$BT" sign --ks /tmp/ci/rig.jks --ks-pass pass:android --key-pass pass:android --out /tmp/ci/signed.apk /tmp/ci/app.apk >/dev/null 2>&1 \
+    || { echo "-- FAIL: the apk could not be signed for the rig"; exit 1; }
+  mv /tmp/ci/signed.apk /tmp/ci/app.apk
+  echo "-- signed with a throwaway rig key (this run only)"
+fi
+"$BT" verify --print-certs /tmp/ci/app.apk 2>&1 | grep -iE 'SHA-256 digest' | head -1 | sed 's/^/   /'
+echo "-- on the emulator: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
+
+adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- the older copy was removed' || echo '-- nothing was installed before'
+adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
 echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+if ! installed_ok; then
+  echo "-- FAIL: $PKG is still not in the package list 12s after a Success install"
+  echo "-- what the device says: [$(r "pm list packages" | head -3 | tr '\n' ' ')]"
+  exit 1
+fi
 r "logcat -c" >/dev/null 2>&1
 
-say "2: one clean search, then the title"
-launch 22
-tap_tab Search '^(Search|بحث)$' "$TX_SEARCH"
-adb shell input tap 540 "$FIELD_Y" >/dev/null 2>&1; sleep 2
-adb shell input text 'The%sMatrix' >/dev/null 2>&1; sleep 8
-dump E1-results >/dev/null 2>&1
-echo "-- the results: [$(texts E1-results | cut -c1-500)]"
-shot E1-results
-tap_text E1-results 'The Matrix|1999' >/dev/null 2>&1 || { echo '-- no result row matched; tapping the first row'; adb shell input tap 540 600 >/dev/null 2>&1; }
-sleep 9
-dump E2-detail >/dev/null 2>&1
-echo "-- the detail screen: [$(texts E2-detail | cut -c1-800)]"
-shot E2-detail
-r "input swipe 540 1600 540 600" >/dev/null 2>&1; sleep 3
-dump E3-detail2 >/dev/null 2>&1
-echo "-- the detail scrolled: [$(texts E3-detail2 | cut -c1-800)]"
-shot E3-detail2
-r "input swipe 540 1600 540 600" >/dev/null 2>&1; sleep 3
-dump E4-detail3 >/dev/null 2>&1
-echo "-- the detail scrolled further: [$(texts E4-detail3 | cut -c1-800)]"
-shot E4-detail3
+say "2: it opens"
+launch 30
+dump K1-home >/dev/null 2>&1
+echo "-- the home screen: [$(texts K1-home | cut -c1-500)]"
+echo "-- alive: [$(alive)]  foreground: [$(fg)]"
+shot K1-home
 
-say "3: the save control and the sheet"
-tap_text E4-detail3 'Save|حفظ|\+ Save' >/dev/null 2>&1 || tap_text E2-detail 'Save|حفظ|\+ Save' >/dev/null 2>&1 || echo '-- no save control on the detail screen'
-sleep 5
-dump E5-sheet >/dev/null 2>&1
-echo "-- the sheet: [$(texts E5-sheet | cut -c1-600)]"
-shot E5-sheet
-tap_text E5-sheet 'Watch Later|Watched|قائمة|حفظ|Save|Add' >/dev/null 2>&1 || echo '-- no list option on the sheet'
-sleep 4
-dump E6-saved >/dev/null 2>&1
-echo "-- after choosing a list: [$(texts E6-saved | cut -c1-500)]"
-shot E6-saved
-
-say "4: My List after the save"
-tap_tab MyList '^(My List|MyList|قائمتي)$' "$TX_LIST"
-dump E7-mylist >/dev/null 2>&1
-echo "-- My List: [$(texts E7-mylist | cut -c1-700)]"
-shot E7-mylist
-tap_text E7-mylist 'Watch Later Films|Watched Films' >/dev/null 2>&1 || echo '-- no section tab found'
-sleep 4
-dump E8-mylist2 >/dev/null 2>&1
-echo "-- the list section: [$(texts E8-mylist2 | cut -c1-700)]"
-shot E8-mylist2
-
-say "5: the two languages, from settings"
-tap_tab Settings '^(Settings|الإعدادات)$' "$TX_SET"
-dump E9-settings >/dev/null 2>&1
-echo "-- settings: [$(texts E9-settings | cut -c1-600)]"
-tap_text E9-settings '^العربية$' >/dev/null 2>&1 && { echo '-- tapped العربية'; sleep 6; dump E10-ar >/dev/null 2>&1; echo "-- in Arabic: [$(texts E10-ar | cut -c1-700)]"; shot E10-ar; }
-ensure
-tap_text E10-ar 'English|الإنجليزية|الانجليزية' >/dev/null 2>&1 && { echo '-- tapped English'; sleep 6; dump E11-en >/dev/null 2>&1; echo "-- back in English: [$(texts E11-en | cut -c1-700)]"; shot E11-en; }
-
-say "6: rotation on each tab, taken from the bar itself"
-for name in Home Search MyList Settings; do
+say "3: the four searches, each opened"
+i=0
+for q in batman toy rocky twilight; do
+  i=$((i + 1))
   ensure
-  case "$name" in
-    Home) tap_tab Home '^(Home|الرئيسية)$' "$TX_HOME" ;;
-    Search) tap_tab Search '^(Search|بحث)$' "$TX_SEARCH" ;;
-    MyList) tap_tab MyList '^(My List|MyList|قائمتي)$' "$TX_LIST" ;;
-    Settings) tap_tab Settings '^(Settings|الإعدادات)$' "$TX_SET" ;;
-  esac
-  r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
-  r "settings put system user_rotation 1" >/dev/null 2>&1
-  sleep 5
-  dump "E12-rot1-$name" >/dev/null 2>&1
-  echo "-- $name in landscape: [$(texts "E12-rot1-$name" | cut -c1-400)]"
-  shot "E12-rot1-$name"
-  r "settings put system user_rotation 0" >/dev/null 2>&1
+  adb shell input tap $TX_SEARCH 1806 >/dev/null 2>&1
   sleep 4
-  dump "E13-rot0-$name" >/dev/null 2>&1
-  echo "-- $name back upright: [$(texts "E13-rot0-$name" | cut -c1-300)]"
+  dump "S$i-search" >/dev/null 2>&1
+  echo "-- the search screen before typing: [$(texts "S$i-search" | cut -c1-400)]"
+  # the field is found by its class, not by a guessed point or a label
+  fxy=$(python3 - "$OUT/ui/S$i-search.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    if 'EditText' not in t: continue
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    if not b: continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+PYT
+)
+  if [ -z "$fxy" ]; then
+    echo "-- [$q]: no EditText on the search screen; tapping the fixed point instead"
+    fxy="540 $FIELD_Y"
+  else
+    echo "-- [$q]: the field is at $fxy"
+  fi
+  adb shell input tap $fxy >/dev/null 2>&1
+  sleep 2
+  # one character at a time: a single input text call gets its letters reordered on this keyboard
+  for ch in $(printf '%s' "$q" | fold -w1); do
+    adb shell input text "$ch" >/dev/null 2>&1
+    sleep 1
+  done
+  sleep 4
+  dump "S$i-typed" >/dev/null 2>&1
+  fieldtext=$(python3 - "$OUT/ui/S$i-typed.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    if 'EditText' not in t: continue
+    tx = re.search(r'\btext="([^"]*)"', t)
+    print(tx.group(1) if tx else '')
+    raise SystemExit(0)
+print('')
+PYT
+)
+  echo "-- [$q]: the field now says [$fieldtext]"
+  adb shell input keyevent 111 >/dev/null 2>&1
+  sleep 4
+  dump "S$i-results" >/dev/null 2>&1
+  echo "-- [$q] results: [$(texts "S$i-results" | cut -c1-700)]"
+  shot "S$i-results"
+  echo "-- [$q] results: [$(texts "S$i-results" | cut -c1-700)]"
+  shot "S$i-results"
+  # open the first result row
+  xy=$(python3 - "$OUT/ui/S$i-results.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+best = None
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    tx = re.search(r'\btext="([^"]*)"', t)
+    if not b or not tx or not tx.group(1).strip(): continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    if y1 < 250 or y2 > 1750: continue
+    if re.search(r'بحث|Search|Home|My List|Settings|الرئيسية', tx.group(1)): continue
+    print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+PYT
+)
+  if [ -z "$xy" ]; then echo "-- [$q]: no result row found"; continue; fi
+  echo "-- [$q]: opening the first row at $xy"
+  adb shell input tap $xy >/dev/null 2>&1
+  sleep 7
+  dump "D$i-detail" >/dev/null 2>&1
+  echo "-- [$q] detail: [$(texts "D$i-detail" | cut -c1-500)]"
+  shot "D$i-detail"
+  # scroll the parts into view and read them
+  n=0
+  for s in 1 2 3; do
+    adb shell input swipe 540 1400 540 600 400 >/dev/null 2>&1
+    sleep 3
+    n=$((n + 1))
+    dump "P$i-$n" >/dev/null 2>&1
+    echo "-- [$q] parts screen $n:"
+    parts "P$i-$n"
+    shot "P$i-$n"
+  done
+  echo "-- [$q]: the part rows that mention a year or a type:"
+  grep -ao 'text="[^"]*"' "$OUT/ui/P$i-1.xml" "$OUT/ui/P$i-2.xml" "$OUT/ui/P$i-3.xml" 2>/dev/null | sed 's/.*text="//; s/"$//' | grep -aE '^[0-9]{4} · (Film|Series)$|· (Film|Series)$' | awk '!seen[$0]++' | sed 's/^/   /'
+  echo "-- [$q]: every distinct title on the parts screens:"
+  grep -aho 'text="[^"]*"' "$OUT/ui/P$i-1.xml" "$OUT/ui/P$i-2.xml" "$OUT/ui/P$i-3.xml" 2>/dev/null | sed 's/text="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'
+  echo
+  back 2 >/dev/null 2>&1
+  sleep 3
 done
 
-say "7: the log"
+say "4: the in-app update check"
+ensure
+adb shell input tap $TX_SET 1806 >/dev/null 2>&1
+sleep 5
+dump U1-settings >/dev/null 2>&1
+echo "-- settings: [$(texts U1-settings | cut -c1-800)]"
+shot U1-settings
+echo "-- the update row: [$(texts U1-settings | grep -oE '[^|]*(تحديث|Update|نسخة|version|vc[0-9٠-٩]+)[^|]*' | head -8 | tr '\n' ' ')]"
+tap_text U1-settings 'تحقق|Check|تحقق الآن' >/dev/null 2>&1 || echo '-- no check-now control found'
+sleep 8
+dump U2-checked >/dev/null 2>&1
+echo "-- after the check: [$(texts U2-checked | cut -c1-800)]"
+shot U2-checked
+
+say "5: the log"
 echo "-- the app is running: [$(alive)]"
 echo "-- crash entries for this package: [$(r "logcat -d -b crash" | grep -ac "Process: $PKG")]"
 echo "-- ANR lines for this package: [$(r "logcat -d" | grep -ac "ANR in $PKG")]"
 echo "-- every FATAL EXCEPTION process: [$(r "logcat -d -b crash" | grep -a 'Process:' | sed 's/.*Process: //' | tr '\n' ' ')]"
+r "logcat -d -b crash" | tail -30 | sed 's/^/   /'
 
-say "8: what this run saw"
+say "6: what this run saw"
 for f in "$OUT"/shots/*.png; do
   [ -s "$f" ] && echo "-- $(basename "$f"): $(stat -c %s "$f") bytes" || echo "-- $(basename "$f"): NOT MEASURED"
 done
