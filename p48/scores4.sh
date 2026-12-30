@@ -165,6 +165,26 @@ OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
 PKG=app.vd.scores
 
+ci_fetch() {
+  local p=$1 o=$2 i
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" \
+        -H 'Accept: application/vnd.github.raw' -o "$o" \
+        "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/contents/ci/${p}?ref=main"; then
+      echo "-- fetched $p through the api: $(stat -c %s "$o") bytes"; return 0
+    fi
+    echo "-- api try $i for $p returned $?"; sleep 3
+  done
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o "$o" \
+        "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/${p}"; then
+      echo "-- fetched $p through raw: $(stat -c %s "$o") bytes"; return 0
+    fi
+    echo "-- raw try $i for $p returned $?"; sleep 3
+  done
+  return 1
+}
+
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 r "wm size 1080x1920" >/dev/null 2>&1
@@ -206,7 +226,7 @@ echo "-- vc92 base: $(stat -c %s /tmp/ci/vc92.apk) bytes sha256=$(sha256sum /tmp
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- a clean device: the older copy was removed' || echo '-- nothing was installed before'
 adb install /tmp/ci/vc92.apk 2>&1 | tail -2 | sed 's/^/   /'
 echo "-- the published build, installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
-echo "-- installing vc92 over it, no uninstall:"
+echo "-- installing vc93 over it, no uninstall:"
 adb install -r /tmp/ci/app.apk 2>&1 | tail -3 | sed 's/^/   /'
 echo "-- after the upgrade: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
 if ! r "dumpsys package $PKG" | grep -aq 'versionCode=93'; then
@@ -216,6 +236,24 @@ if ! r "dumpsys package $PKG" | grep -aq versionCode; then
   echo "-- FAIL: $PKG is not installed, so nothing below would mean anything"; exit 1
 fi
 r "logcat -c" >/dev/null 2>&1
+
+say "1b: the permissions, granted before the app is opened"
+for p in android.permission.POST_NOTIFICATIONS android.permission.CAMERA; do
+  echo "-- grant $p: [$(r "pm grant $PKG $p" 2>&1)]"
+done
+echo "-- appops SYSTEM_ALERT_WINDOW: [$(r "appops set $PKG SYSTEM_ALERT_WINDOW allow" 2>&1)]"
+r "logcat -c" >/dev/null 2>&1
+prompt_guard() {
+  local t; t=$(texts "$1")
+  case "$t" in
+    *"to send you notifications"*|*"always run in the background"*|*"Accessibility"*)
+      echo "-- NOT MEASURED: a system prompt owns the screen on $1: [$(echo "$t" | cut -c1-160)]"
+      tap_text "$1" 'Allow|السماح' >/dev/null 2>&1
+      sleep 3
+      return 1 ;;
+  esac
+  return 0
+}
 
 say "2: it opens"
 launch 30
