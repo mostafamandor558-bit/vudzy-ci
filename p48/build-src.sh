@@ -51,6 +51,16 @@ echo "-- ANDROID_HOME: [${ANDROID_HOME:-unset}]  SDK_ROOT: [${ANDROID_SDK_ROOT:-
 ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools 2>/dev/null | tail -3 | sed 's/^/-- build-tools: /'
 echo "-- gradle on PATH: [$(command -v gradle || echo none)]"
 
+if [ "${SRC_ZIP%.apk}" != "$SRC_ZIP" ]; then
+  say "1: a prebuilt apk, not a source zip"
+  if ! ci_fetch "$SRC_ZIP" "$OUT/${PKG_LABEL}.apk"; then
+    echo "-- FAIL: ci/$SRC_ZIP could not be downloaded"; exit 1
+  fi
+  echo "-- $(stat -c %s "$OUT/${PKG_LABEL}.apk") bytes, sha256=$(sha256sum "$OUT/${PKG_LABEL}.apk" | cut -d' ' -f1)"
+  echo "-- nothing was built here: the apk that came down is the one that goes on the emulator"
+  exit 0
+fi
+
 say "1: the source zip"
 rm -rf "$WORK"; mkdir -p "$WORK"
 if ! ci_fetch "$SRC_ZIP" /tmp/ci/src.zip; then
