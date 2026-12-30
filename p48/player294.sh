@@ -223,6 +223,34 @@ if [ -n "$OLD" ]; then
   echo "-- vc293 came down as ci/$OLD: $(stat -c %s /tmp/ci/vc293.apk) bytes sha256=$(sha256sum /tmp/ci/vc293.apk | cut -d' ' -f1)"
   adb install /tmp/ci/vc293.apk 2>&1 | tail -2 | sed 's/^/   /'
   echo "-- installed first: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+  # the vc293 screens are taken here, before the upgrade, so the playback screen has a real before/after pair
+  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
+  sleep 12
+  dump OLD1-home >/dev/null 2>&1
+  echo "-- vc293 home: [$(texts OLD1-home | cut -c1-500)]"
+  shot OLD1-home
+  oxy=$(python3 - "$OUT/ui/OLD1-home.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    tx = re.search(r'\btext="([^"]*)"', t)
+    if not b or not tx or not tx.group(1).strip(): continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    if y1 < 250 or y2 > 1700: continue
+    print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+PYT
+)
+  if [ -n "$oxy" ]; then
+    adb shell input tap $oxy >/dev/null 2>&1
+    sleep 10
+    dump OLD2-player >/dev/null 2>&1
+    echo "-- vc293 playback screen: [$(texts OLD2-player | cut -c1-600)]"
+    shot OLD2-player
+  fi
+  r "am force-stop $PKG" >/dev/null 2>&1
+  sleep 2
   echo "-- now vc294 over it, no uninstall:"
   adb install -r /tmp/ci/app.apk 2>&1 | tail -3 | sed 's/^/   /'
 else
