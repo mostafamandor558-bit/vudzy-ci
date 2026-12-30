@@ -221,6 +221,11 @@ sleep 6
 dump R5d-doc-before >/dev/null 2>&1
 echo "-- what opened: [$(texts R5d-doc-before | cut -c1-400)]"
 shot R5d-doc-before
+tap_text R5d-doc-before 'عرض' || echo '-- no view action on the sheet'
+sleep 6
+dump R5e-doc-view-before >/dev/null 2>&1
+echo "-- the viewer itself: [$(texts R5e-doc-view-before | cut -c1-300)]"
+shot R5e-doc-view-before
 echo "-- letting it settle and closing it cleanly, so the write-ahead log is folded in and a backup exists:"
 r "am force-stop $PKG" >/dev/null 2>&1; sleep 4
 launch 20
@@ -286,6 +291,11 @@ sleep 6
 dump R5d-doc-after >/dev/null 2>&1
 echo "-- what opened after the restore: [$(texts R5d-doc-after | cut -c1-400)]"
 shot R5d-doc-after
+tap_text R5d-doc-after 'عرض' || echo '-- no view action on the sheet after the restore'
+sleep 6
+dump R5e-doc-view-after >/dev/null 2>&1
+echo "-- the viewer after the restore: [$(texts R5e-doc-view-after | cut -c1-300)]"
+shot R5e-doc-view-after
 
 say "5: the same corruption with no backup at all, to see what the failure message says"
 r "am force-stop $PKG" >/dev/null 2>&1; sleep 3
@@ -326,7 +336,7 @@ echo "-- does the failure message name a file: [$(texts R6-nobackup | grep -ao '
 fi
 
 say "6: what this run saw"
-for l in R1-home-before R1b-home R4b-list-before R5b-pilgrim-before R5c-pilgrim-before-scrolled R5d-doc-before R2-dialog R3-home-after R4-pilgrims R5-pilgrim R5b-pilgrim-scrolled R5c-pilgrim-after-header R5d-doc-after R6-nobackup R7-after-nobackup; do
+for l in R1-home-before R1b-home R4b-list-before R5b-pilgrim-before R5c-pilgrim-before-scrolled R5d-doc-before R5e-doc-view-before R2-dialog R3-home-after R4-pilgrims R5-pilgrim R5b-pilgrim-scrolled R5c-pilgrim-after-header R5d-doc-after R5e-doc-view-after R6-nobackup R7-after-nobackup; do
   [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
 done
 echo "-- every fatal line: [$(r logcat -d -v brief 2>/dev/null | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -8 | tr '\n' '|' | head -c 800)]"
