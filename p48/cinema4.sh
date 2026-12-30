@@ -188,6 +188,15 @@ print('   ' + ' | '.join(seen))
 PYT
 }
 
+installed_ok() { # the package manager can lag a second behind a Success install
+  local i
+  for i in 1 2 3 4 5 6; do
+    if r "pm list packages" | grep -aqF "$PKG" || r "dumpsys package $PKG" | grep -aq versionCode; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 r "wm size 1080x1920" >/dev/null 2>&1
@@ -226,8 +235,10 @@ echo "-- on the emulator: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- the older copy was removed' || echo '-- nothing was installed before'
 adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
 echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
-if ! r "pm list packages" | grep -aq "$PKG"; then
-  echo "-- FAIL: $PKG is not in the package list after the install"; exit 1
+if ! installed_ok; then
+  echo "-- FAIL: $PKG is still not in the package list 12s after a Success install"
+  echo "-- what the device says: [$(r "pm list packages" | head -3 | tr '\n' ' ')]"
+  exit 1
 fi
 r "logcat -c" >/dev/null 2>&1
 
