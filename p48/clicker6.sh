@@ -238,7 +238,7 @@ sleep 3
 say "1: vc93 first, then vc94 over it - an upgrade, not a fresh install"
 echo "-- the vc94 apk the run was given: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
 echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
-if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "PLACEHOLDER_VC94_SHA256" ]; then
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "45df3256e2bf736f21cf2140f2d554cdf8a037cba0891816a8bfd5cc074baece" ]; then
   echo "-- FAIL: the apk that came down is not vc94 (sha not set)"; exit 1
 fi
 # an apk that came down unsigned cannot install: it is signed here with a throwaway rig key.
