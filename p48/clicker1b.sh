@@ -5,7 +5,7 @@
 set -uo pipefail
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=app.vd.cinema
+PKG=com.mandor.vudzyclicker
 TABY=1806
 TX_HOME=134
 TX_SEARCH=403
