@@ -283,6 +283,10 @@ r "settings put secure enabled_accessibility_services $PKG/$PKG.ClickService" >/
 r "settings put secure accessibility_enabled 1" >/dev/null 2>&1
 sleep 4
 r "settings get secure enabled_accessibility_services" | sed 's/^/   /'
+echo "-- the full FATAL EXCEPTION trace, if the accessibility service fell over:"
+r "logcat -d -v threadtime" | grep -a -B5 -A40 "FATAL EXCEPTION" | head -70 | sed 's/^/   /'
+echo "-- the exception kind and the first app frame, if there is one:"
+r "logcat -d -v threadtime" | grep -a -A40 "FATAL EXCEPTION" | grep -aE "Exception|at com.mandor.vudzyclicker|Caused by" | head -8 | sed 's/^/   /'
 r "dumpsys accessibility" | grep -aiE 'Enabled services|Bound services|Crashed services|ClickService' | head -8 | sed 's/^/   /'
 echo "-- any crash the accessibility service left behind:"
 r "logcat -d -b crash" | grep -aiE -A18 'ClickService|vudzyclicker' | head -30 | sed 's/^/   /'
@@ -373,6 +377,8 @@ PYT
     r "settings put secure accessibility_enabled 1" >/dev/null 2>&1
     sleep 4
     r "dumpsys accessibility" | grep -aiE 'Enabled services|Bound services|Crashed services' | head -6 | sed 's/^/   /'
+    echo "-- the full FATAL EXCEPTION trace after the retry:"
+    r "logcat -d -v threadtime" | grep -a -B5 -A40 "FATAL EXCEPTION" | head -70 | sed 's/^/   /'
     r "logcat -d -b crash" | grep -aiE -A18 'ClickService' | head -24 | sed 's/^/   /'
     back 1 >/dev/null 2>&1; sleep 3
     ensure; dump "F$round-back" >/dev/null 2>&1
