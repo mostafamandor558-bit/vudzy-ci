@@ -212,6 +212,13 @@ OLD=""
 for cand in vudzy-player-1.27.21-vc293.apk VudzyPlayer-vc293.apk player-vc293.apk vudzy-player-vc293.apk; do
   if ci_fetch "$cand" /tmp/ci/vc293.apk; then OLD="$cand"; break; fi
 done
+if [ -z "$OLD" ]; then
+  # the published vc293 sits in the public artifacts repo, which this runner can read without a token
+  if curl -fsSL --proto '=https' -o /tmp/ci/vc293.apk \
+      'https://github.com/mostafamandor558-bit/vudzy-artifacts/releases/download/player-vc293/Player-1.27.16-vc293-universal.apk'; then
+    OLD='player-vc293/Player-1.27.16-vc293-universal.apk'
+  fi
+fi
 if [ -n "$OLD" ]; then
   echo "-- vc293 came down as ci/$OLD: $(stat -c %s /tmp/ci/vc293.apk) bytes sha256=$(sha256sum /tmp/ci/vc293.apk | cut -d' ' -f1)"
   adb install /tmp/ci/vc293.apk 2>&1 | tail -2 | sed 's/^/   /'
