@@ -5,7 +5,7 @@
 set -uo pipefail
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=com.vudzy.tube
+PKG=app.vd.videosaver
 APP=/tmp/ci/app.apk
 V121X=/tmp/ci/vc121x.apk
 
