@@ -5,7 +5,7 @@
 set -uo pipefail
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=com.vudzy.tube
+PKG=app.vd.videosaver
 
 say() { echo; echo "===== $* ====="; }
 r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
