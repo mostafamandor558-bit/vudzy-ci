@@ -177,8 +177,31 @@ sleep 3
 say "1: the build"
 echo "-- /tmp/ci/app.apk: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
 echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "7ad70fd1fa3c7a8c5fb2fbcf4460e9a71662b02f1fcc607e3025534406503c58" ]; then
+  echo "-- FAIL: the apk that came down is not the rig build the parent sent (7ad70fd1...3c58)"; exit 1
+fi
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- the older copy was removed' || echo '-- nothing was installed before'
 r "pm list packages" | grep -a "$PKG" | sed 's/^/   still there: /' || true
+# an apk that came down unsigned cannot install: it is signed here with a throwaway rig key.
+# the sha256 the parent sent is checked BEFORE this, so the build under test is still the one he named.
+BT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+ZA=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+if [ -z "$BT" ]; then echo "-- FAIL: apksigner is not on this runner"; exit 1; fi
+if "$BT" verify /tmp/ci/app.apk >/dev/null 2>&1; then
+  echo "-- the apk already carries a signature; nothing to add"
+else
+  keytool -genkeypair -keystore /tmp/ci/rig.jks -storepass android -keypass android -alias rig \
+    -dname "CN=Instinct Rig,O=Instinct,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1 \
+    || { echo "-- FAIL: the rig key could not be made"; exit 1; }
+  if [ -n "$ZA" ]; then "$ZA" -p 4 -f /tmp/ci/app.apk /tmp/ci/aligned.apk >/dev/null 2>&1 && mv /tmp/ci/aligned.apk /tmp/ci/app.apk; fi
+  "$BT" sign --ks /tmp/ci/rig.jks --ks-pass pass:android --key-pass pass:android --out /tmp/ci/signed.apk /tmp/ci/app.apk >/dev/null 2>&1 \
+    || { echo "-- FAIL: the apk could not be signed for the rig"; exit 1; }
+  mv /tmp/ci/signed.apk /tmp/ci/app.apk
+  echo "-- signed with a throwaway rig key (this run only)"
+fi
+"$BT" verify --print-certs /tmp/ci/app.apk 2>&1 | grep -iE 'SHA-256 digest' | head -1 | sed 's/^/   /'
+echo "-- on the emulator: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
+
 adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
 echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
 r "logcat -c" >/dev/null 2>&1
