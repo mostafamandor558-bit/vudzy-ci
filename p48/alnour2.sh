@@ -166,6 +166,15 @@ OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
 PKG=com.alnour.mutamers
 
+installed_ok() { # the package manager can lag a second behind a Success install
+  local i
+  for i in 1 2 3 4 5 6; do
+    if r "pm list packages" | grep -aqF "$PKG" || r "dumpsys package $PKG" | grep -aq versionCode; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 r "wm size 1080x1920" >/dev/null 2>&1
