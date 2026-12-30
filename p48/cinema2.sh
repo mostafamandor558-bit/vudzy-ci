@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# vudzy-cinema 1.0.0, second pass: the bottom bar has no labels except the selected one, so the four
-# tabs are tapped by their position, and the app is relaunched whenever a BACK at the root closes it.
+# vudzy-cinema 1.0.0 (build 5c6045bf), third pass. The bottom bar carries a content-desc on every icon,
+# so each tab is tapped by its own name. The app is brought back whenever the foreground is not the app:
+# a BACK at the root closes the activity while the process stays alive, so pidof is not the test.
 set -uo pipefail
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
@@ -85,8 +86,22 @@ PYT
   echo "-- tap the text field at $xy"
   adb shell input tap $xy >/dev/null 2>&1
 }
-back() { echo "-- back"; adb shell input keyevent 4 >/dev/null 2>&1; sleep 3; }
+back() {
+  echo "-- back"
+  adb shell input keyevent 4 >/dev/null 2>&1
+  sleep 3
+  echo "-- the foreground after back: [$(fg)]"
+}
 alive() { r "pidof $PKG" | tr -d ' '; }
+fg() { r "dumpsys activity activities" | grep -m1 'mResumedActivity' | sed 's/.*u0 //; s/ .*//'; }
+dismiss() {
+  dump _dlg >/dev/null 2>&1
+  if texts _dlg | grep -qaE "keeps stopping|isn't responding|Not responding"; then
+    echo "-- a system dialog is in the way: [$(texts _dlg | cut -c1-120)]"
+    tap_text _dlg 'Close app|إغلاق|OK' >/dev/null 2>&1 || adb shell input keyevent 4 >/dev/null 2>&1
+    sleep 3
+  fi
+}
 watch() {
   local lab=$1
   [ -z "$(alive)" ] && echo "-- the app is NOT running after $lab"
@@ -99,12 +114,57 @@ launch() {
   sleep ${1:-18}
 }
 ensure() {
-  if [ -z "$(alive)" ]; then
-    echo "-- the app was closed; opening it again"
-    launch 18
-  fi
+  local f
+  f=$(fg)
+  case "$f" in
+    "$PKG"/*) : ;;
+    *) echo "-- the foreground was [$f], not the app; opening it again"
+       dismiss
+       launch 18 ;;
+  esac
 }
-tab() { echo "-- tab $2"; adb shell input tap "$1" "$TABY" >/dev/null 2>&1; sleep 5; }
+tap_tab() { # $1 = name, $2 = regex for the bottom bar, $3 = fallback x
+  local lab="TAB-$1" xy
+  dump "$lab" >/dev/null 2>&1
+  xy=$(python3 - "$OUT/ui/$lab.xml" "$2" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+pat = sys.argv[2]
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    if not b: continue
+    x1, y1, x2, y2 = (int(v) for v in b.groups())
+    if y1 < 1650: continue
+    for attr in ('content-desc', 'text'):
+        v = re.search(r'\b%s="([^"]*)"' % attr, t)
+        if v and v.group(1) and re.search(pat, v.group(1)):
+            print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+raise SystemExit(1)
+PYT
+)
+  if [ -n "$xy" ]; then
+    echo "-- tab $1 tapped at $xy by its own name"
+    adb shell input tap $xy >/dev/null 2>&1
+  else
+    echo "-- tab $1: no content-desc in the bottom bar; tapping x=$3 y=$TABY"
+    adb shell input tap "$3" "$TABY" >/dev/null 2>&1
+  fi
+  sleep 5
+}
+bar() { # what the bottom bar calls itself
+  dump BAR >/dev/null 2>&1
+  echo "-- the bottom bar's own words: [$(grep -ao 'content-desc="[^"]*"' "$OUT/ui/BAR.xml" 2>/dev/null | sed 's/^content-desc="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|')]"
+}
+
+#!/usr/bin/env bash
+# vudzy cinema 1.0.1 (vc2): the in-app updater. The settings row must be there with its version line,
+# both languages must read right, BACK from settings must land on Home, and a first launch with no
+# published manifest must not crash or hang.
+set -uo pipefail
+OUT=/tmp/ci
+mkdir -p "$OUT/ui" "$OUT/shots"
+PKG=app.vd.cinema
 
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
@@ -112,218 +172,87 @@ r "wm size 1080x1920" >/dev/null 2>&1
 r "wm density 420" >/dev/null 2>&1
 r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
 r "settings put system user_rotation 0" >/dev/null 2>&1
+r "svc wifi enable" >/dev/null 2>&1
 sleep 3
-echo "-- resolution: [$(r wm size | tail -1)]"
 
 say "1: the build"
+echo "-- /tmp/ci/app.apk: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
+echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "4f80635209fdfe8d27c9a0ce4e5589b05469e892b3ddcd8f1960d4b3001189bc" ]; then
+  echo "-- FAIL: the apk that came down is not the vc2 the parent sent (4f806352...89bc)"; exit 1
+fi
+# an apk that came down unsigned cannot install: it is signed here with a throwaway rig key.
+# the sha256 the parent sent is checked BEFORE this, so the build under test is still the one he named.
+BT=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
+ZA=$(ls -1 "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
+if [ -z "$BT" ]; then echo "-- FAIL: apksigner is not on this runner"; exit 1; fi
+if "$BT" verify /tmp/ci/app.apk >/dev/null 2>&1; then
+  echo "-- the apk already carries a signature; nothing to add"
+else
+  keytool -genkeypair -keystore /tmp/ci/rig.jks -storepass android -keypass android -alias rig \
+    -dname "CN=Instinct Rig,O=Instinct,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1 \
+    || { echo "-- FAIL: the rig key could not be made"; exit 1; }
+  if [ -n "$ZA" ]; then "$ZA" -p 4 -f /tmp/ci/app.apk /tmp/ci/aligned.apk >/dev/null 2>&1 && mv /tmp/ci/aligned.apk /tmp/ci/app.apk; fi
+  "$BT" sign --ks /tmp/ci/rig.jks --ks-pass pass:android --key-pass pass:android --out /tmp/ci/signed.apk /tmp/ci/app.apk >/dev/null 2>&1 \
+    || { echo "-- FAIL: the apk could not be signed for the rig"; exit 1; }
+  mv /tmp/ci/signed.apk /tmp/ci/app.apk
+  echo "-- signed with a throwaway rig key (this run only)"
+fi
+"$BT" verify --print-certs /tmp/ci/app.apk 2>&1 | grep -iE 'SHA-256 digest' | head -1 | sed 's/^/   /'
+echo "-- on the emulator: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
+
+adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- the older copy was removed' || echo '-- nothing was installed before'
+adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
 echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+if ! r "dumpsys package $PKG" | grep -aq versionCode; then
+  echo "-- FAIL: $PKG is not installed, so nothing below would mean anything"; exit 1
+fi
 r "logcat -c" >/dev/null 2>&1
-launch 22
-dump D1-home >/dev/null 2>&1
-echo "-- the first screen: [$(texts D1-home | cut -c1-500)]"
-shot D1-home
 
-say "2: the four tabs, and back from each one"
-for pair in "$TX_HOME:Home" "$TX_SEARCH:Search" "$TX_LIST:MyList" "$TX_SET:Settings"; do
-  x=${pair%%:*}; name=${pair##*:}
-  ensure
-  tab "$x" "$name"
-  dump "D2-$name" >/dev/null 2>&1
-  echo "-- $name: [$(texts "D2-$name" | cut -c1-450)]"
-  shot "D2-$name"
-  watch "D2-$name"
-  back
-  dump "D3-$name" >/dev/null 2>&1
-  echo "-- after back from $name: [$(texts "D3-$name" | cut -c1-200)]"
-  [ -z "$(alive)" ] && echo "-- BACK from $name closed the app"
-done
+say "2: a first launch with no manifest published"
+launch 35
+dump C1-home >/dev/null 2>&1
+echo "-- the home screen: [$(texts C1-home | cut -c1-700)]"
+echo "-- the process: [$(alive)]  foreground: [$(fg)]"
+shot C1-home
+sleep 10
+echo "-- ten seconds in, still alive: [$(alive)]  foreground: [$(fg)]"
+dump C1b-home >/dev/null 2>&1
+echo "-- ten seconds in: [$(texts C1b-home | cut -c1-500)]"
 
-say "3: the search, eight queries"
+say "3: the settings, and the update row"
 ensure
-tab "$TX_SEARCH" Search
-dump D4-search >/dev/null 2>&1
-echo "-- the search tab: [$(texts D4-search | cut -c1-400)]"
-shot D4-search
-i=0
-for q in 'The%sMatrix' 'batman' 'naruto' 'toy%sstory' '%%%' '!!!' '0123' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; do
-  i=$((i+1))
-  ensure
-  adb shell input tap 540 "$FIELD_Y" >/dev/null 2>&1
-  sleep 2
-  adb shell input text "$q" >/dev/null 2>&1
-  sleep 6
-  dump "D5-q$i" >/dev/null 2>&1
-  echo "-- query $q: [$(texts "D5-q$i" | cut -c1-400)]"
-  shot "D5-q$i"
-  watch "D5-q$i"
-  for d in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
-    adb shell input keyevent 67 >/dev/null 2>&1
-  done
-  sleep 2
-done
-dump D6-cleared >/dev/null 2>&1
-echo "-- after clearing the text: [$(texts D6-cleared | cut -c1-300)]"
-
-say "4: open a title, the seasons, the ratings, and back"
-ensure
-adb shell input tap 540 "$FIELD_Y" >/dev/null 2>&1; sleep 2
-adb shell input text 'naruto' >/dev/null 2>&1; sleep 6
-dump D7-results >/dev/null 2>&1
-echo "-- the results: [$(texts D7-results | cut -c1-600)]"
-shot D7-results
-tap_text D7-results 'Naruto|naruto' >/dev/null 2>&1 || { echo '-- no Naruto row, tapping the first result area'; adb shell input tap 540 520 >/dev/null 2>&1; }
-sleep 8
-dump D8-detail >/dev/null 2>&1
-echo "-- the detail screen: [$(texts D8-detail | cut -c1-700)]"
-shot D8-detail
-watch D8-detail
-r "input swipe 540 1600 540 500" >/dev/null 2>&1; sleep 3
-r "input swipe 540 1600 540 500" >/dev/null 2>&1; sleep 3
-dump D9-detail2 >/dev/null 2>&1
-echo "-- the detail scrolled: [$(texts D9-detail2 | cut -c1-700)]"
-shot D9-detail2
-tap_text D9-detail2 'Rating|rating|Reviews|reviews|Seasons|seasons|Episode' >/dev/null 2>&1 || echo '-- nothing matched on the detail screen'
-sleep 6
-dump D10-after-tap >/dev/null 2>&1
-echo "-- after that tap: [$(texts D10-after-tap | cut -c1-500)]"
-shot D10-after-tap
-watch D10-after-tap
-back
-dump D11-back >/dev/null 2>&1
-echo "-- after back: [$(texts D11-back | cut -c1-250)]"
-
-say "5: the save sheet"
-ensure
-tap_text D11-back 'Save|save|Bookmark|bookmark' >/dev/null 2>&1 || tap_text D8-detail 'Save|save|Bookmark|bookmark' >/dev/null 2>&1 || echo '-- no save control found'
+tap_text C1b-home 'الإعدادات|الاعدادات|Settings|إعدادات' >/dev/null 2>&1 || tap_tab Settings 'Settings|الإعدادات|إعدادات' 940 >/dev/null 2>&1
 sleep 5
-dump D12-sheet >/dev/null 2>&1
-echo "-- the save sheet: [$(texts D12-sheet | cut -c1-500)]"
-shot D12-sheet
-watch D12-sheet
-tap_text D12-sheet 'Cancel|cancel' >/dev/null 2>&1 || echo '-- no cancel'
-sleep 3
-dump D13-after-cancel >/dev/null 2>&1
-echo "-- after cancel: [$(texts D13-after-cancel | cut -c1-300)]"
+dump C2-settings >/dev/null 2>&1
+echo "-- the settings list: [$(texts C2-settings | cut -c1-900)]"
+shot C2-settings
+echo "-- the update row and its version line: [$(texts C2-settings | grep -oE '[^|]*(تحديث|Update|نسخة|version|v[0-9]+\.[0-9]+)[^|]*' | head -6 | tr '\n' ' ')]"
+echo "-- any new badge: [$(texts C2-settings | grep -oE 'جديد|NEW|New' | head -3 | tr '\n' ' ')]"
 
-say "6: My List"
-ensure
-tab "$TX_LIST" MyList
-dump D14-mylist >/dev/null 2>&1
-echo "-- My List: [$(texts D14-mylist | cut -c1-500)]"
-shot D14-mylist
-watch D14-mylist
-back
-sleep 2
-ensure
-tab "$TX_LIST" MyList
-dump D15-mylist2 >/dev/null 2>&1
-echo "-- My List again: [$(texts D15-mylist2 | cut -c1-400)]"
+say "4: the language, both ways"
+tap_text C2-settings '^EN$|English|الإنجليزية' >/dev/null 2>&1 && { sleep 5; dump C3-en >/dev/null 2>&1; echo "-- English: [$(texts C3-en | cut -c1-800)]"; echo "-- arabic-indic digits left: [$(texts C3-en | grep -oE '[٠-٩]' | tr -d '\n')]"; shot C3-en; }
+tap_text C3-en '^ع$|عربي|Arabic' >/dev/null 2>&1 && { sleep 5; dump C4-ar >/dev/null 2>&1; echo "-- Arabic: [$(texts C4-ar | cut -c1-800)]"; echo "-- arabic-indic digits: [$(texts C4-ar | grep -oE '[٠-٩][٠-٩٬.]*' | head -6 | tr '\n' ' ')]"; shot C4-ar; }
 
-say "7: the settings: import without a url, the language"
+say "5: BACK from settings"
 ensure
-tab "$TX_SET" Settings
-dump D16-settings >/dev/null 2>&1
-echo "-- the settings: [$(texts D16-settings | cut -c1-700)]"
-shot D16-settings
-tap_text D16-settings 'Import|import|استيراد' >/dev/null 2>&1 || echo '-- no import control'
-sleep 6
-dump D17-import >/dev/null 2>&1
-echo "-- import with no url: [$(texts D17-import | cut -c1-500)]"
-shot D17-import
-watch D17-import
-back
-sleep 3
-dump D18-settings2 >/dev/null 2>&1
-for n in 1 2 3 4; do
-  tap_text D18-settings2 'Language|language|العربية|English|عربي' >/dev/null 2>&1 || tap_text D16-settings 'Language|language|العربية|English|عربي' >/dev/null 2>&1 || echo '-- no language control'
-  sleep 5
-  dump "D19-lang$n" >/dev/null 2>&1
-  echo "-- language $n: [$(texts "D19-lang$n" | cut -c1-400)]"
-  shot "D19-lang$n"
-  watch "D19-lang$n"
-done
-
-say "8: offline: every tab with the network off"
-r "svc wifi disable" >/dev/null 2>&1
-r "svc data disable" >/dev/null 2>&1
-r "settings put global airplane_mode_on 1" >/dev/null 2>&1
-r "am broadcast -a android.intent.action.AIRPLANE_MODE --ez state true" >/dev/null 2>&1
+back 2 >/dev/null 2>&1
 sleep 4
-for pair in "$TX_HOME:Home" "$TX_SEARCH:Search" "$TX_LIST:MyList" "$TX_SET:Settings"; do
-  x=${pair%%:*}; name=${pair##*:}
-  ensure
-  tab "$x" "$name"
-  dump "D20-off-$name" >/dev/null 2>&1
-  echo "-- offline $name: [$(texts "D20-off-$name" | cut -c1-400)]"
-  shot "D20-off-$name"
-  watch "D20-off-$name"
-done
-ensure
-adb shell input tap 540 "$FIELD_Y" >/dev/null 2>&1; sleep 2
-adb shell input text 'matrix' >/dev/null 2>&1; sleep 7
-dump D21-off-search >/dev/null 2>&1
-echo "-- an offline search: [$(texts D21-off-search | cut -c1-500)]"
-shot D21-off-search
-watch D21-off-search
-r "settings put global airplane_mode_on 0" >/dev/null 2>&1
-r "svc wifi enable" >/dev/null 2>&1
-r "svc data enable" >/dev/null 2>&1
-sleep 6
+dump C5-after-back >/dev/null 2>&1
+echo "-- after BACK: [$(texts C5-after-back | cut -c1-600)]"
+echo "-- alive: [$(alive)]  foreground: [$(fg)]"
+shot C5-after-back
+echo "-- is this the Home screen: [$(texts C5-after-back | grep -oE 'الرئيسية|Home|0 watched|اتفرجت' | head -3 | tr '\n' ' ')]"
 
-say "9: rotation on every tab"
-for rot in 1 0; do
-  r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
-  r "settings put system user_rotation $rot" >/dev/null 2>&1
-  sleep 4
-  for pair in "$TX_HOME:Home" "$TX_SEARCH:Search" "$TX_LIST:MyList" "$TX_SET:Settings"; do
-    x=${pair%%:*}; name=${pair##*:}
-    ensure
-    tab "$x" "$name"
-    dump "D22-rot$rot-$name" >/dev/null 2>&1
-    echo "-- rotation $rot $name: [$(texts "D22-rot$rot-$name" | cut -c1-300)]"
-    shot "D22-rot$rot-$name"
-    watch "D22-rot$rot-$name"
-  done
-done
-r "settings put system user_rotation 0" >/dev/null 2>&1
-sleep 3
-
-say "10: thirty fast taps, the background, a cold start"
-for n in $(seq 1 30); do
-  adb shell input tap "$TX_SEARCH" "$TABY" >/dev/null 2>&1
-  adb shell input tap "$TX_SET" "$TABY" >/dev/null 2>&1
-done
-sleep 6
-dump D23-storm >/dev/null 2>&1
-echo "-- after the storm: [$(texts D23-storm | cut -c1-300)]"
-shot D23-storm
-watch D23-storm
-r "input keyevent KEYCODE_HOME" >/dev/null 2>&1; sleep 4
-dump D24-bg >/dev/null 2>&1
-echo "-- in the background: [$(texts D24-bg | cut -c1-150)]"
-launch 20
-dump D25-reopen >/dev/null 2>&1
-echo "-- reopened: [$(texts D25-reopen | cut -c1-300)]"
-shot D25-reopen
-watch D25-reopen
-r "am force-stop $PKG" >/dev/null 2>&1; sleep 3
-launch 25
-dump D26-cold >/dev/null 2>&1
-echo "-- cold start: [$(texts D26-cold | cut -c1-300)]"
-shot D26-cold
-watch D26-cold
-
-say "11: what the log says"
-echo "-- the app is running: [$(alive)]"
-echo "-- crash buffer entries for this package: [$(r "logcat -d -b crash" | grep -ac "Process: $PKG")]"
+say "6: the log"
+echo "-- crash entries for this package: [$(r "logcat -d -b crash" | grep -ac "Process: $PKG")]"
 echo "-- ANR lines for this package: [$(r "logcat -d" | grep -ac "ANR in $PKG")]"
-echo "-- every FATAL EXCEPTION process in the crash buffer: [$(r "logcat -d -b crash" | grep -a 'Process: ' | sed 's/.*Process: //' | sort -u | tr '\n' ' ')]"
-echo "-- exceptions this package logged:"
-r "logcat -d" | grep -a "$PKG" | grep -aiE 'exception|fatal|error|crash' | tail -25 | sed 's/^/   /'
-echo "-- the app's own last lines:"
-r "logcat -d" | grep -a "$PKG" | tail -15 | sed 's/^/   /'
+echo "-- every FATAL EXCEPTION process: [$(r "logcat -d -b crash" | grep -a 'Process:' | sed 's/.*Process: //' | tr '\n' ' ')]"
+r "logcat -d -b crash" | tail -40 | sed 's/^/   /'
+echo "-- anything the updater said:"
+r "logcat -d" | grep -aiE 'update|manifest|version' | tail -12 | sed 's/^/   /'
 
-say "12: what this run saw"
+say "7: what this run saw"
 for f in "$OUT"/shots/*.png; do
   [ -s "$f" ] && echo "-- $(basename "$f"): $(stat -c %s "$f") bytes" || echo "-- $(basename "$f"): NOT MEASURED"
 done
