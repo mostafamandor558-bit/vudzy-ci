@@ -203,8 +203,8 @@ sleep 3
 say "1: the build"
 echo "-- /tmp/ci/app.apk: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
 echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
-if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "ff95951473ecb760dba6b51761a41c2a5241c96e380733002a133d161d02b93d" ]; then
-  echo "-- FAIL: the apk that came down is not vc294 (ff959514...b93d)"; exit 1
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "ac702331c6783182955f2bcbd9955b63584bfa13a8fac8bd7e606b936af880a2" ]; then
+  echo "-- FAIL: the apk that came down is not vc294 fixed (ac702331...80a2)"; exit 1
 fi
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- a clean device: the older copy was removed' || echo '-- nothing was installed'
 echo "-- the published vc293, if it is still in ci/:"
@@ -394,6 +394,32 @@ sleep 6
 dump P13-cast >/dev/null 2>&1
 echo "-- cast: [$(texts P13-cast | cut -c1-600)]"
 shot P13-cast
+
+say "6b: the permission banner, and the More screen"
+ensure
+dump Q1-list >/dev/null 2>&1
+echo "-- the list screen: [$(texts Q1-list | cut -c1-500)]"
+echo "-- does it offer the permission banner here: [$(texts Q1-list | grep -oE 'امنح الصلاحية|Grant permission|الصلاحية' | head -3 | tr '\n' ' ')]"
+tap_text Q1-list 'المجلدات|Folders|المجلد' >/dev/null 2>&1 || echo '-- no folders row on this screen'
+sleep 5
+dump Q2-folder >/dev/null 2>&1
+echo "-- a folder with content: [$(texts Q2-folder | cut -c1-700)]"
+echo "-- the permission banner in that folder: [$(texts Q2-folder | grep -oE 'امنح الصلاحية|Grant permission' | head -3 | tr '\n' ' ')]"
+shot Q2-folder
+tap_text Q2-folder 'المزيد|More' >/dev/null 2>&1 || { back 1 >/dev/null 2>&1; sleep 2; tap_text Q1-list 'المزيد|More' >/dev/null 2>&1; }
+sleep 5
+dump Q3-more >/dev/null 2>&1
+echo "-- the More screen: [$(texts Q3-more | cut -c1-900)]"
+shot Q3-more
+python3 - "$OUT/ui/Q3-more.xml" <<'PYT'
+import re, sys
+from collections import Counter
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+vals = [re.sub(r'^text="|"$', '', m) for m in re.findall(r'text="[^"]*"', xml)]
+vals = [v for v in vals if v.strip()]
+dupes = [v for v, n in Counter(vals).items() if n > 1]
+print('   repeated labels on the More screen: %s' % (dupes if dupes else 'none'))
+PYT
 
 say "7: the log"
 echo "-- the app is running: [$(alive)]"
