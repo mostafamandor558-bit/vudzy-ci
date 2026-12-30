@@ -203,15 +203,19 @@ r "svc wifi enable" >/dev/null 2>&1
 sleep 3
 
 say "1: the build"
-rm -f /tmp/ci/app.apk
-for p in 00 01 02 03; do
-  ci_fetch "tfin.part$p" "/tmp/ci/t.part$p" || { echo "-- FAIL: tfin.part$p did not come down"; exit 1; }
+echo "-- the vc123 apk the run was given: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
+echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
+if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "2fd9b63ac6124d4b29980d5d460cc761035754fcffcfd3354b4228f2d9a75c4f" ]; then
+  echo "-- FAIL: the apk that came down is not vc123 (2fd9b63a...5c4f)"; exit 1
+fi
+# the published vc122, joined from its five parts, goes on first: vc123 has to land on top of it
+for p in 00 01 02 03 04; do
+  ci_fetch "t123.part$p" "/tmp/ci/t.part$p" || { echo "-- FAIL: t123.part$p did not come down"; exit 1; }
 done
-cat /tmp/ci/t.part00 /tmp/ci/t.part01 /tmp/ci/t.part02 /tmp/ci/t.part03 > /tmp/ci/app.apk
-echo "-- joined: $(stat -c %s /tmp/ci/app.apk) bytes"
-echo "-- sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
-if [ "$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)" != "01071e984be35660d8a95de8e146f11acf17288d8b5afe69b40d3ffa85eecb76" ]; then
-  echo "-- FAIL: the joined apk is not the final vc122 the parent sent (01071e98...cb76)"; exit 1
+cat /tmp/ci/t.part00 /tmp/ci/t.part01 /tmp/ci/t.part02 /tmp/ci/t.part03 /tmp/ci/t.part04 > /tmp/ci/vc122.apk
+echo "-- vc122 joined: $(stat -c %s /tmp/ci/vc122.apk) bytes sha256=$(sha256sum /tmp/ci/vc122.apk | cut -d' ' -f1)"
+if [ "$(sha256sum /tmp/ci/vc122.apk | cut -d' ' -f1)" != "01071e984be35660d8a95de8e146f11acf17288d8b5afe69b40d3ffa85eecb76" ]; then
+  echo "-- FAIL: the joined base is not vc122 (01071e98...cb76)"; exit 1
 fi
 # an apk that came down unsigned cannot install: it is signed here with a throwaway rig key.
 # the sha256 the parent sent is checked BEFORE this, so the build under test is still the one he named.
@@ -234,8 +238,14 @@ fi
 echo "-- on the emulator: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
 
 adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- the older copy was removed' || echo '-- nothing was installed before'
-adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
-echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+adb install /tmp/ci/vc122.apk 2>&1 | tail -2 | sed 's/^/   /'
+echo "-- the base, installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+echo "-- now vc123 over it, no uninstall:"
+adb install -r /tmp/ci/app.apk 2>&1 | tail -3 | sed 's/^/   /'
+echo "-- after the upgrade: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+if ! r "dumpsys package $PKG" | grep -aq 'versionCode=123'; then
+  echo "-- FAIL: the upgrade did not land on vc123"; exit 1
+fi
 if ! r "dumpsys package $PKG" | grep -aq versionCode; then
   echo "-- FAIL: $PKG is not installed, so nothing below would mean anything"; exit 1
 fi
