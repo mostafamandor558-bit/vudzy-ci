@@ -460,11 +460,17 @@ deepbig() { { appfind; extfind; } | awk 'NF>=9 && $5+0>0 {print $5, $NF}' | sort
 echo "-- the app dirs before anything: [$( { appfind; extfind; } | grep -aE '^-' | head -12 | tr '\n' '|')]"
 echo "-- every text on the update center: [$(texts V3-checked | tr '|' '\n' | sed 's/^/   /' | head -40)]"
 echo "-- the size rows: [$(texts V3-checked | grep -oE '[٠-٩0-9.]+ ?MB[^|]*' | tr '\n' '|')]"
+r "logcat -c" >/dev/null 2>&1
 UPD=0
 for pat in 'تحميل الملف كامل|الملف كامل|تحميل كامل|تحديث الآن|^تحديث$|^Update$'; do
   if tap_text V3-checked "$pat" >/dev/null 2>&1; then echo "-- tapped /$pat/"; UPD=1; break; fi
 done
 [ "$UPD" = "1" ] || echo "-- NOT MEASURED: no update control on the update center"
+shot W0-toast
+echo "-- the app's log in the first second after the tap:"
+r "logcat -d" | grep -aiE 'vudzy|update|download|fetch' | head -12 | cut -c1-220 | sed 's/^/   /'
+echo "-- notifications right after the tap: [$(r "dumpsys notification --noredact" | grep -ac "$PKG")]"
+echo "-- download-manager jobs: [$(r "dumpsys download" | grep -ac "$PKG")]"
 
 say "4b: the first forty-five seconds after the tap, one screen every three seconds"
 for i in $(seq 1 15); do
@@ -501,6 +507,24 @@ if [ "$CUT" = "0" ]; then
   shot V4-nodl
   echo "-- the app's own log lines, filtered by its package:"
   r "logcat -d --pid=$(alive)" | grep -aiE 'update|download|vdp|apk|http|fail|error' | tail -15 | cut -c1-220 | sed 's/^/   /'
+  echo "-- every vudzy/update/download line since the tap:"
+  r "logcat -d" | grep -aiE 'vudzy|update|download|fetch' | grep -viE 'ActivityManager|Looper|BcSmart|DialerTask|BtGatt|HostConnection' | tail -20 | cut -c1-220 | sed 's/^/   /'
+  echo "-- notifications now: [$(r "dumpsys notification --noredact" | grep -ac "$PKG")]"
+  r "dumpsys notification --noredact" | grep -a -A2 "$PKG" | head -12 | cut -c1-200 | sed 's/^/   /'
+  echo "-- so the button did nothing; trying the other controls"
+  ensure
+  dump X1 >/dev/null 2>&1
+  echo "-- the screen before the fallback taps: [$(texts X1 | cut -c1-400)]"
+  for pat in 'تحميل التغييرات بس' '^تحديث$' 'النسخة الكاملة' 'تحميل الملف كامل' 'إعادة المحاولة'; do
+    if tap_text X1 "$pat" >/dev/null 2>&1; then
+      echo "-- fallback tap /$pat/"; sleep 6
+      dump X2 >/dev/null 2>&1
+      echo "-- after it: [$(texts X2 | cut -c1-300)]  files: [$(deepbig)]"
+      shot X2
+      N=$(deepbig); NB=$(echo "$N" | awk '{print $1}')
+      [ -n "$NB" ] && [ "$NB" -gt 100000 ] && { echo "-- that one started something: [$N]"; break; }
+    fi
+  done
 fi
 
 if [ "$CUT" != "0" ]; then
