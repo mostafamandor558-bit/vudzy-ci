@@ -174,7 +174,7 @@ sleep 3
 
 say "1: the signed vc130, the gate, and the install over what is on the device"
 rm -f /tmp/ci/app.apk
-ci_fetch "boost130.apk" /tmp/ci/app.apk || { echo "-- FAIL: boost130.apk did not come down from ci/"; exit 1; }
+ci_fetch "VudzyBoost-2.9.5-vc130-signed.apk" /tmp/ci/app.apk || { echo "-- FAIL: VudzyBoost-2.9.5-vc130-signed.apk did not come down from ci/"; exit 1; }
 echo "-- boost130: $(stat -c %s /tmp/ci/app.apk) bytes sha256=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)"
 if [ "$(stat -c %s /tmp/ci/app.apk)" != "1768696" ]; then echo "-- FAIL: boost should be 1,768,696 bytes"; exit 1; fi
 if [ "$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)" != "62b8700f0e1dffc09ed4d70b4bbf8e78a08522bc50fe36481b626fa9207aec9b" ]; then
