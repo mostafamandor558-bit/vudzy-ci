@@ -386,7 +386,7 @@ done
 say "5: the file the earlier run exported, put back on the device"
 EXPORT_NAME="alnour-backup-20261231.alnb"
 rm -f /tmp/ci/exp.alnb
-ci_fetch "pilgrim-export.alnb" /tmp/ci/exp.alnb || { echo "-- FAIL: pilgrim-export.alnb did not come down from ci/"; exit 1; }
+ci_fetch "export.alnb" /tmp/ci/exp.alnb || ci_fetch "pilgrim-export.alnb" /tmp/ci/exp.alnb || { echo "-- FAIL: the exported .alnb did not come down from ci/"; exit 1; }
 echo "-- the export: $(stat -c %s /tmp/ci/exp.alnb) bytes sha256=$(sha256sum /tmp/ci/exp.alnb | cut -d' ' -f1)"
 echo "-- the run that made it recorded: 781 bytes sha256=75512c6bb70d58aafa4b345fbdaf7a1316fd3a5ca1e3947e9f25860ece5910a8"
 echo "-- its first bytes: [$(head -c 4 /tmp/ci/exp.alnb | tr -d '\0')]"
