@@ -151,7 +151,7 @@ echo "-- animation scales: window=[$(r 'settings get global window_animation_sca
 
 say "1: the vc89 x86_64 build, the packaging gate, and the install"
 rm -f /tmp/ci/app.apk
-ci_fetch "alnour-vc89-x86_64.apk" /tmp/ci/app.apk || { echo "-- FAIL: alnour-vc89-x86_64.apk did not come down from ci/"; exit 1; }
+ci_fetch "pilgrim89x.apk" /tmp/ci/app.apk || ci_fetch "alnour-vc89-x86_64.apk" /tmp/ci/app.apk || { echo "-- FAIL: the vc89 x86_64 apk did not come down from ci/ under either name"; exit 1; }
 GOT_SZ=$(stat -c %s /tmp/ci/app.apk); GOT_SHA=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)
 echo "-- vc89 x86_64: $GOT_SZ bytes sha256=$GOT_SHA"
 [ "$GOT_SZ" = "$APK_SZ" ] || { echo "-- FAIL: expected $APK_SZ bytes"; exit 1; }
