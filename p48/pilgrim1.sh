@@ -1,275 +1,370 @@
 #!/usr/bin/env bash
-# The pilgrims app: vc46 with real data, then vc71 installed over it.
-#
-# Both builds are signed with this rig's key, NOT the release key (42aec598). The point of the run is the
-# upgrade path: what vc46 wrote must still be there, unchanged, when vc71 opens on top of it. So the run
-# creates two pilgrims and one payment through the app's own screens first, records the home numbers, and
-# compares them after the upgrade. Every screen it cannot drive is printed instead of guessed at.
+# al-Nour pilgrims (com.alnour.mutamers) vc89 x86_64, scenario 1, part A.
+# Install vc89, add three pilgrims by hand in the UI, export the encrypted backup, pull the file off
+# the device and prove both sha256s match. Part B (uninstall + clean install + import + compare)
+# runs on the file this one leaves behind.
+# Nothing here judges the app's code; it only records what the device does, with the installed sha256.
 set -uo pipefail
-
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=app.vd.alnour
+PKG="com.alnour.mutamers"
+DENSITY=420
+PASSW="Test1234Test"
+APK_SHA="eb0db862e745f87b18b89760fbfe29e303471e50285b1cc03f2b90a4ec989b0b"
+APK_SZ="18522261"
 
 say() { echo; echo "===== $* ====="; }
 r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
-
-ci_fetch() { # $1 = file name inside ci/  $2 = where to put it
-  local p=$1
-  local o=$2
-  local i
-  for i in 1 2; do
-    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" \
-        -H 'Accept: application/vnd.github.raw' -o "$o" \
-        "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/contents/ci/${p}?ref=main"; then
-      echo "-- fetched $p through the api: $(stat -c %s "$o") bytes"
-      return 0
-    fi
-    echo "-- api try $i for $p returned $?"
-    sleep 3
-  done
-  for i in 1 2; do
-    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o "$o" \
-        "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/${p}"; then
-      echo "-- fetched $p through raw: $(stat -c %s "$o") bytes"
-      return 0
-    fi
-    echo "-- raw try $i for $p returned $?"
-    sleep 3
-  done
-  return 1
-}
-
 shot() {
   local lab=$1 f="$OUT/shots/$1.png" sz
   adb exec-out screencap -p > "$f" 2>/dev/null
   sz=$(stat -c %s "$f" 2>/dev/null || echo 0)
-  if [ "${sz:-0}" -gt 40000 ]; then
+  if [ "${sz:-0}" -gt 15000 ]; then
     echo "-- shot $lab: $sz bytes"
     echo "-- B64 $lab begin $sz bytes"; base64 -w 0 "$f" | fold -w 200 | sed "s/^/B64 $lab /"; echo; echo "-- B64 $lab end"
   else
     echo "-- shot $lab: NOT MEASURED, screencap wrote $sz bytes"
   fi
 }
+# the error from uiautomator is printed, never swallowed: a silent dump failure cost run #95 and #97
 dump() {
-  local lab=$1
-  local i
+  local lab=$1 i err
   for i in 1 2 3; do
-    adb shell uiautomator dump /sdcard/d.xml >/dev/null 2>&1
+    err=$(adb shell uiautomator dump /sdcard/d.xml 2>&1 | tr -d '\r')
     adb pull /sdcard/d.xml "$OUT/ui/$lab.xml" >/dev/null 2>&1
     if [ -s "$OUT/ui/$lab.xml" ] && grep -qa '<node' "$OUT/ui/$lab.xml"; then
+      [ -n "$err" ] && echo "-- dump $lab worked; uiautomator also said: [$err]"
       return 0
     fi
+    echo "-- dump $lab try $i failed; uiautomator said: [$err]"
     sleep 2
   done
-  echo "-- dump $lab: FAILED"; return 1
+  echo "-- dump $lab: FAILED three times"
+  return 1
 }
-texts() { [ -s "$OUT/ui/$1.xml" ] || { echo '<no dump>'; return; }
-  grep -ao 'text="[^"]*"' "$OUT/ui/$1.xml" | sed 's/^text="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'; }
-numbers() { texts "$1" | tr '|' '\n' | grep -aE 'معتمر|أوراق|محصّل|محصل|متأخر|دفع|جنيه|ر\.س|EGP' | tr '\n' '|'; }
-
-# tap the biggest clickable node whose text or description matches the pattern
-tap_pat() {
-  local lab=$1 pat=$2 anyclick=${3:-clickable} xy
-  [ -s "$OUT/ui/$lab.xml" ] || { echo "-- no dump $lab"; return 1; }
-  xy=$(python3 - "$OUT/ui/$lab.xml" "$pat" "$anyclick" <<'PYT'
-import re, sys
-xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-pat = re.compile(sys.argv[2], re.I)
-need = sys.argv[3] == 'clickable'
-hits = []
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    if need and 'clickable="true"' not in t: continue
-    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not b: continue
-    for key in ('text', 'content-desc'):
-        mm = re.search(r'\b%s="([^"]*)"' % key, t)
-        if mm and mm.group(1).strip() and pat.search(mm.group(1)):
-            x1, y1, x2, y2 = (int(v) for v in b.groups())
-            hits.append(((x2-x1)*(y2-y1), (x1+x2)//2, (y1+y2)//2, mm.group(1).strip()))
-            break
-if not hits: raise SystemExit(1)
-hits.sort(key=lambda h: -h[0])
-print('%d %d|%s' % (hits[0][1], hits[0][2], hits[0][3]))
-PYT
-)
-  [ -z "$xy" ] && { echo "-- nothing on screen matches /$pat/"; return 1; }
-  echo "-- tap $(echo "$xy" | cut -d'|' -f1) «$(echo "$xy" | cut -d'|' -f2)»"
-  adb shell input tap $(echo "$xy" | cut -d'|' -f1) >/dev/null 2>&1
+texts() {
+  [ -s "$OUT/ui/$1.xml" ] || { echo '<no dump>'; return; }
+  { grep -ao 'text="[^"]*"' "$OUT/ui/$1.xml" | sed 's/^text="//; s/"$//'
+    grep -ao 'content-desc="[^"]*"' "$OUT/ui/$1.xml" | sed 's/^content-desc="//; s/"$//'; } \
+    | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|'
 }
-
-# tap the n-th text field on screen (0-based) and type into it
-type_field() {
-  local lab=$1 idx=$2 text=$3 xy
-  [ -s "$OUT/ui/$lab.xml" ] || { echo "-- no dump $lab"; return 1; }
-  xy=$(python3 - "$OUT/ui/$lab.xml" "$idx" <<'PYT'
-import re, sys
-xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-idx = int(sys.argv[2])
-fields = []
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    cls = re.search(r'class="([^"]*)"', t)
-    if not cls or 'EditText' not in cls.group(1): continue
-    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not b: continue
-    x1, y1, x2, y2 = (int(v) for v in b.groups())
-    fields.append(((x1+x2)//2, (y1+y2)//2))
-if idx >= len(fields): raise SystemExit(1)
-print('%d %d' % fields[idx])
-PYT
-)
-  [ -z "$xy" ] && { echo "-- no text field #$idx on $lab"; return 1; }
-  echo "-- field #$idx at $xy <- $text"
-  adb shell input tap $xy >/dev/null 2>&1
-  sleep 1
-  adb shell input text "$text" >/dev/null 2>&1
-  sleep 1
-}
-clickables() { # print every clickable node, so a screen that will not be driven can still be read
+nodes() {
   python3 - "$OUT/ui/$1.xml" <<'PYT'
 import re, sys
 xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+i = 0
 for m in re.finditer(r'<node\b[^>]*>', xml):
     t = m.group(0)
-    if 'clickable="true"' not in t: continue
+    cls = re.search(r'\bclass="([^"]*)"', t)
+    cls = cls.group(1) if cls else ''
+    tx = re.search(r'\btext="([^"]*)"', t)
+    tx = tx.group(1) if tx else ''
+    cd = re.search(r'\bcontent-desc="([^"]*)"', t)
+    cd = cd.group(1) if cd else ''
     b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
     if not b: continue
-    txt = re.search(r'\btext="([^"]*)"', t)
-    dsc = re.search(r'\bcontent-desc="([^"]*)"', t)
-    cls = re.search(r'class="([^"]*)"', t)
-    label = (txt.group(1) if txt else '') or (dsc.group(1) if dsc else '')
-    if not label.strip(): continue
     x1, y1, x2, y2 = (int(v) for v in b.groups())
-    print('   [%d,%d %d,%d] %s «%s»' % (x1, y1, x2, y2, (cls.group(1) if cls else '?').split('.')[-1], label.strip()))
+    cx, cy = (x1+x2)//2, (y1+y2)//2
+    if 'EditText' in cls:
+        print('EDIT %d %d %d hint=[%s] text=[%s]' % (i, cx, cy, cd, tx)); i += 1
 PYT
 }
-
-launch() {
-  r "am force-stop $PKG" >/dev/null 2>&1; sleep 2
-  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
-  sleep ${1:-16}
+tap_text() {
+  local lab=$1 pat=$2 xml="$OUT/ui/$1.xml" xy
+  [ -s "$xml" ] || { echo "-- no dump $lab"; return 1; }
+  xy=$(python3 - "$xml" "$pat" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+pat = sys.argv[2]
+best = None
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    for attr in ('text', 'content-desc'):
+        tx = re.search(r'\b%s="([^"]*)"' % attr, t)
+        if not tx or not tx.group(1) or not re.search(pat, tx.group(1)): continue
+        b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+        if not b: continue
+        x1, y1, x2, y2 = (int(v) for v in b.groups())
+        if x2 - x1 < 4 or y2 - y1 < 4: continue
+        best = ((x1+x2)//2, (y1+y2)//2); break
+    if best: break
+if not best: raise SystemExit(1)
+print('%d %d' % best)
+PYT
+)
+  [ -z "$xy" ] && { echo "-- no node matching /$pat/ on $lab"; return 1; }
+  echo "-- tap /$pat/ at $xy"
+  adb shell input tap $xy >/dev/null 2>&1
+}
+# tap the n-th EditText of a dump, clear it, and type
+fill_idx() {
+  local lab=$1 idx=$2 val=$3 xy
+  xy=$(nodes "$lab" | awk -v n="$idx" '$1=="EDIT" && $2==n {print $3, $4}')
+  [ -z "$xy" ] && { echo "-- no EditText #$idx on $lab"; return 1; }
+  echo "-- field #$idx at $xy <- [$val]"
+  adb shell input tap $xy >/dev/null 2>&1; sleep 1
+  adb shell input keyevent 123 >/dev/null 2>&1
+  for k in $(seq 1 40); do adb shell input keyevent 67 >/dev/null 2>&1; done
+  adb shell input text "$val" >/dev/null 2>&1; sleep 1
+}
+back() { echo "-- back"; adb shell input keyevent 4 >/dev/null 2>&1; sleep 3; }
+alive() { r "pidof $PKG" | tr -d ' '; }
+fg() { r "dumpsys activity activities" | grep -m1 -E 'mResumedActivity|topResumedActivity' | sed 's/.*u0 //; s/ .*//' | tr -d '}'; }
+launch() { adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep ${1:-18}; }
+ci_fetch() {
+  local p=$1 o=$2 i
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" \
+        -H 'Accept: application/vnd.github.raw' -o "$o" \
+        "https://api.github.com/repos/mostafamandor558-bit/vudzy-updates/contents/ci/${p}?ref=main"; then
+      echo "-- fetched $p through the api: $(stat -c %s "$o") bytes"; return 0
+    fi
+    echo "-- api try $i for $p returned $?"; sleep 3
+  done
+  for i in 1 2; do
+    if curl -fsSL --proto '=https' -H "Authorization: token ${VUDZY_RW_TOKEN:?}" -o "$o" \
+        "https://raw.githubusercontent.com/mostafamandor558-bit/vudzy-updates/main/ci/${p}"; then
+      echo "-- fetched $p through raw: $(stat -c %s "$o") bytes"; return 0
+    fi
+    echo "-- raw try $i for $p returned $?"; sleep 3
+  done
+  return 1
 }
 
-say "0: the device"
+say "0: the device, as the work order asks - size, density, locales, printed back"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 r "wm size 1080x1920" >/dev/null 2>&1
-r "wm density 420" >/dev/null 2>&1
+r "wm density $DENSITY" >/dev/null 2>&1
 r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
 r "settings put system user_rotation 0" >/dev/null 2>&1
+r "settings put system system_locales ar-EG" >/dev/null 2>&1
+# every animation off: a screen that never goes idle is why uiautomator dump failed in #97
+r "settings put global window_animation_scale 0" >/dev/null 2>&1
+r "settings put global transition_animation_scale 0" >/dev/null 2>&1
+r "settings put global animator_duration_scale 0" >/dev/null 2>&1
 sleep 3
-echo "-- resolution: [$(r wm size | tail -1)]"
-echo "-- the ABIs: [$(r getprop ro.product.cpu.abilist)]"
+echo "-- wm size:        [$(r 'wm size')]"
+echo "-- wm density:     [$(r 'wm density')]"
+echo "-- system_locales: [$(r 'settings get system system_locales')]"
+echo "-- persist locale: [$(r 'getprop persist.sys.locale')]"
+echo "-- animation scales: window=[$(r 'settings get global window_animation_scale')] transition=[$(r 'settings get global transition_animation_scale')] animator=[$(r 'settings get global animator_duration_scale')]"
 
-say "1: both builds, signed with this rig's key (not the release key 42aec598)"
-ci_fetch vc46-2.24-x86_64-unsigned-4dd1288b.apk /tmp/ci/p46-unsigned.apk || { echo '-- FAIL: vc46 did not come down'; exit 1; }
-echo "-- vc46 unsigned: $(stat -c %s /tmp/ci/p46-unsigned.apk) bytes sha256=$(sha256sum /tmp/ci/p46-unsigned.apk | cut -d' ' -f1)"
-echo "-- vc46 expected: 18028396 bytes sha256=75108a8a3c35dc84b7afa856931f408dc50ba5a54c199ee24db83de4367ebc89"
-ci_fetch vc71-2.46-x86_64-unsigned-9abb8ce5.apk /tmp/ci/p71-unsigned.apk || { echo '-- FAIL: vc71 did not come down'; exit 1; }
-echo "-- vc71 unsigned: $(stat -c %s /tmp/ci/p71-unsigned.apk) bytes sha256=$(sha256sum /tmp/ci/p71-unsigned.apk | cut -d' ' -f1)"
-echo "-- vc71 expected: 18065877 bytes sha256=d6b38aeaa2e31e634fbea53e5330c950ecb9956e495e33ff6a94d0ad27991300"
-
-SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-ZA=$(ls -1 "$SDK"/build-tools/*/zipalign 2>/dev/null | sort -V | tail -1)
-BT=$(ls -1 "$SDK"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)
-AAPT=$(ls -1 "$SDK"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
-KS=/tmp/ci/rig.keystore
-keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias rig \
-  -dname "CN=Instinct Rig,O=Instinct,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1 \
-  || { echo '-- FAIL: the rig key could not be made'; exit 1; }
-for v in 46 71; do
-  "$ZA" -p 4 -f "/tmp/ci/p$v-unsigned.apk" "/tmp/ci/pal$v.apk" >/dev/null 2>&1
-  "$BT" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-    --out "/tmp/ci/p$v-signed.apk" "/tmp/ci/pal$v.apk" >/dev/null 2>&1 \
-    || { echo "-- FAIL: vc$v could not be signed"; exit 1; }
-  echo "-- vc$v signed: $(stat -c %s /tmp/ci/p$v-signed.apk) bytes sha256=$(sha256sum /tmp/ci/p$v-signed.apk | cut -d' ' -f1)"
-  [ -n "$AAPT" ] && "$AAPT" dump badging "/tmp/ci/p$v-signed.apk" 2>/dev/null | grep -m2 -E "^package|native-code" | sed 's/^/   /'
+say "1: the vc89 x86_64 build, the packaging gate, and the install"
+rm -f /tmp/ci/app.apk
+ci_fetch "alnour-vc89-x86_64.apk" /tmp/ci/app.apk || { echo "-- FAIL: alnour-vc89-x86_64.apk did not come down from ci/"; exit 1; }
+GOT_SZ=$(stat -c %s /tmp/ci/app.apk); GOT_SHA=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)
+echo "-- vc89 x86_64: $GOT_SZ bytes sha256=$GOT_SHA"
+[ "$GOT_SZ" = "$APK_SZ" ] || { echo "-- FAIL: expected $APK_SZ bytes"; exit 1; }
+[ "$GOT_SHA" = "$APK_SHA" ] || { echo "-- FAIL: not the build the builder sent ($APK_SHA)"; exit 1; }
+echo "-- the abis in it: [$(unzip -l /tmp/ci/app.apk | grep -oE 'lib/[^/]+/' | sort -u | tr '\n' ' ')]"
+GATE=0
+python3 - /tmp/ci/app.apk <<'PYG'
+import sys, zipfile, struct
+p = sys.argv[1]; z = zipfile.ZipFile(p); i = z.getinfo('resources.arsc')
+f = open(p, 'rb'); f.seek(i.header_offset); hdr = f.read(30)
+nl, el = struct.unpack('<HH', hdr[26:30])
+off = i.header_offset + 30 + nl + el
+print('-- resources.arsc: compress_type=%d header_offset=%d name_len=%d extra_len=%d data_off=%d data_off%%4=%d'
+      % (i.compress_type, i.header_offset, nl, el, off, off % 4))
+raise SystemExit(2 if (i.compress_type != 0 or off % 4 != 0) else 0)
+PYG
+ARITH=$?
+ZIP=missing
+for cand in "$(command -v zipalign 2>/dev/null)" "$ANDROID_HOME"/build-tools/*/zipalign "$ANDROID_SDK_ROOT"/build-tools/*/zipalign; do
+  [ -x "$cand" ] && { ZIP=$cand; break; }
 done
-if [ -n "$AAPT" ]; then
-  PKG=$("$AAPT" dump badging /tmp/ci/p46-signed.apk 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+if [ "$ZIP" != missing ]; then
+  "$ZIP" -c -p -v 4 /tmp/ci/app.apk > /tmp/zab.log 2>&1
+  ZARC=$?
+  echo "-- zipalign -c -p 4 exit: [$ZARC]"
+  grep -a 'resources.arsc' /tmp/zab.log | head -2 | sed 's/^/   /'
+  [ "$ZARC" -eq 0 ] || GATE=1
+else
+  echo "-- zipalign not on this runner; judging on the arithmetic"
+  [ "$ARITH" -eq 0 ] || GATE=1
 fi
-echo "-- the package under test: [$PKG]"
-echo "-- the certificate both carry:"
-"$BT" verify --print-certs /tmp/ci/p71-signed.apk 2>&1 | grep -iE 'SHA-256 digest|DN:' | sed 's/^/   /'
-
-say "2: install vc46, open it, and record the home numbers"
-adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- an older copy was removed' || echo '-- nothing was installed before this'
-adb install -r /tmp/ci/p46-signed.apk 2>&1 | tail -3
-echo "-- installed: [$(r dumpsys package $PKG | grep -m1 -oE 'versionCode=[0-9]+ versionName=[^ ]+')]"
+if [ "$GATE" -ne 0 ]; then echo "-- REJECT PACKAGING: resources.arsc must be stored and 4-byte aligned; no install was attempted"; exit 1; fi
+echo "-- the gate passed"
+SIGNER=""
+for cand in "$(command -v apksigner 2>/dev/null)" "$ANDROID_HOME"/build-tools/*/apksigner "$ANDROID_SDK_ROOT"/build-tools/*/apksigner; do
+  [ -x "$cand" ] && { SIGNER=$cand; break; }
+done
+if [ -n "$SIGNER" ]; then
+  echo "-- apksigner verify:"
+  "$SIGNER" verify --print-certs -v /tmp/ci/app.apk 2>&1 | grep -aiE 'verified|Signer #1 certificate DN|SHA-256 digest|v2 scheme|v3 scheme' | head -8 | sed 's/^/   /'
+else
+  echo "-- apksigner not on this runner; the signature is NOT MEASURED here"
+fi
+AAPT=""
+for cand in "$(command -v aapt 2>/dev/null)" "$ANDROID_HOME"/build-tools/*/aapt "$ANDROID_SDK_ROOT"/build-tools/*/aapt; do
+  [ -x "$cand" ] && { AAPT=$cand; break; }
+done
+echo "-- the badging line: [$("$AAPT" dump badging /tmp/ci/app.apk 2>/dev/null | head -1)]"
+echo "-- what was on the device before: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+adb install -r /tmp/ci/app.apk 2>&1 | tail -3 | sed 's/^/   /'
+PKGINFO=$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')
+echo "-- after the install: [$PKGINFO]"
+case "$PKGINFO" in *versionCode=89*) echo "-- PASS: versionCode=89 is what is installed";; *) echo "-- FAIL: the install did not land on vc89 (read: [$PKGINFO])"; exit 1;; esac
+BASE=$(r "pm path $PKG" | sed -n 's/^package://p' | head -1)
+echo "-- the installed base.apk: $BASE sha256=[$(r "sha256sum '$BASE'")]"
+echo "-- the signer on the device: [$(r "dumpsys package $PKG" | grep -aiE 'signatures' | head -1)]"
+r "pm grant $PKG android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1
 r "logcat -c" >/dev/null 2>&1
-launch 20
-for round in 1 2 3; do
-  dump "00-perm-$round" >/dev/null 2>&1
-  if grep -qa 'GrantPermissions' <<< "$(r dumpsys window | grep -m1 mCurrentFocus)"; then
-    tap_pat "00-perm-$round" 'السماح|Allow' || true
-    sleep 6
-  else
-    break
+
+say "2: it opens"
+launch 30
+for i in 1 2 3; do
+  dump A0-open >/dev/null 2>&1
+  T=$(texts A0-open)
+  echo "-- screen $i: [$(echo "$T" | cut -c1-500)]"
+  case "$T" in
+    *'كلمة السر'*|*'PIN'*|*'رمز'*|*'مرحبا'*|*'أهلا'*|*'التالي'*|*'تخطي'*|*'تخطّي'*)
+      tap_text A0-open '^(تمام|حسناً|حسنا|تخطي|تخطّي|التالي|موافق|OK|Got it)$' >/dev/null 2>&1; sleep 3 ;;
+    *) break ;;
+  esac
+done
+dump A1-home >/dev/null 2>&1
+echo "-- the first screen: [$(texts A1-home | cut -c1-900)]"
+shot A1-home
+echo "-- the foreground: [$(fg)]  the process: [$(alive)]"
+echo "-- every text node on it, with bounds:"
+python3 - "$OUT/ui/A1-home.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    tx = re.search(r'\btext="([^"]*)"', t); cd = re.search(r'\bcontent-desc="([^"]*)"', t)
+    v = (tx.group(1) if tx else '') or (cd.group(1) if cd else '')
+    if not v: continue
+    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+    print('   [%s] %s' % (b.group(0)[8:-1] if b else '?', v[:90]))
+PYT
+
+say "3: three pilgrims, added by hand from the UI"
+add_pilgrim() {
+  local n=$1 nm=$2 pp=$3 am=$4
+  echo; echo "-- pilgrim $n: name=[$nm] passport=[$pp] amount=[$am]"
+  dump P${n}-list >/dev/null 2>&1
+  if ! tap_text P${n}-list 'إضافة معتمر|معتمر جديد|^\+$|إضافة' >/dev/null 2>&1; then
+    echo "-- no add control on the screen: [$(texts P${n}-list | cut -c1-400)]"
+    tap_text P${n}-list '^المعتمرين$|إدارة المعتمرين|كل المعتمرين|كشف المعتمرين' >/dev/null 2>&1
+    sleep 3
+    dump P${n}-list2 >/dev/null 2>&1
+    tap_text P${n}-list2 'إضافة معتمر|معتمر جديد|إضافة' >/dev/null 2>&1 || { echo "-- FAIL: could not reach the add-pilgrim screen"; return 1; }
   fi
+  sleep 4
+  dump P${n}-form >/dev/null 2>&1
+  echo "-- the form: [$(texts P${n}-form | cut -c1-700)]"
+  echo "-- its text fields:"
+  nodes P${n}-form | sed 's/^/   /'
+  # name, then passport, then money: by hint when the hint says so, else by order
+  local nmidx ppidx amidx
+  nmidx=$(nodes P${n}-form | grep -m1 'hint=\[[^]]*اسم' | awk '{print $2}')
+  ppidx=$(nodes P${n}-form | grep -m1 'hint=\[[^]]*جواز' | awk '{print $2}')
+  amidx=$(nodes P${n}-form | grep -m1 'hint=\[[^]]*\(مبلغ\|جنيه\|سعر\)' | awk '{print $2}')
+  [ -z "$nmidx" ] && nmidx=0
+  [ -z "$ppidx" ] && ppidx=1
+  fill_idx P${n}-form "$nmidx" "$nm"
+  fill_idx P${n}-form "$ppidx" "$pp"
+  [ -n "$amidx" ] && fill_idx P${n}-form "$amidx" "$am"
+  dump P${n}-filled >/dev/null 2>&1
+  echo "-- after typing: [$(texts P${n}-filled | cut -c1-500)]"
+  shot P${n}-filled
+  if ! tap_text P${n}-filled '^حفظ$|حفظ المعتمر|^تم$|^موافق$|^إضافة$' >/dev/null 2>&1; then
+    echo "-- FAIL: no save control on the form"; return 1
+  fi
+  sleep 4
+  dump P${n}-saved >/dev/null 2>&1
+  echo "-- after the save: [$(texts P${n}-saved | cut -c1-700)]"
+  shot P${n}-saved
+  return 0
+}
+add_pilgrim 1 "AHMED TEST" "P1111222" "5000"
+back
+add_pilgrim 2 "MONA TEST" "P3334445" "7000"
+back
+add_pilgrim 3 "SAMI TEST" "P5556667" "9000"
+back
+dump L1-list >/dev/null 2>&1
+echo "-- the pilgrims list now: [$(texts L1-list | cut -c1-900)]"
+shot L1-list
+echo "-- how many of the three test names are on the screen:"
+for nm in "AHMED TEST" "MONA TEST" "SAMI TEST"; do
+  if texts L1-list | grep -qaF "$nm"; then echo "   $nm: on the screen"; else echo "   $nm: NOT on the screen"; fi
 done
-echo "-- the window: [$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')]"
-dump 01-home-before >/dev/null 2>&1
-echo "-- the home screen, before any data: [$(texts 01-home-before | cut -c1-700)]"
-echo "-- the numbers it shows: [$(numbers 01-home-before)]"
-echo "-- what is clickable on it:"
-clickables 01-home-before | head -25
-shot 01-home-before
 
-say "3: create two pilgrims through the app's own screens"
-tap_pat 01-home-before 'إضافة|معتمر جديد|\+|add' || echo '-- the add button was not found on the home screen'
+say "4: an encrypted backup, exported and pulled off the device"
+dump S0 >/dev/null 2>&1
+tap_text S0 'الإعدادات|الاعدادات|نسخ احتياطي واستعادة|المزيد' >/dev/null 2>&1
 sleep 4
-dump 02-add-form >/dev/null 2>&1
-echo "-- the form: [$(texts 02-add-form | cut -c1-500)]"
-echo "-- the form's fields and buttons:"
-clickables 02-add-form | head -20
-shot 02-add-form
-type_field 02-add-form 0 'Ahmed' || true
-type_field 02-add-form 1 '0100000001' || true
-type_field 02-add-form 2 '500' || true
-dump 02b-filled >/dev/null 2>&1
-echo "-- after typing: [$(texts 02b-filled | cut -c1-500)]"
-shot 02b-filled
-tap_pat 02b-filled 'حفظ|إضافة|تم|save' || echo '-- no save button'
-sleep 5
-dump 03-after-add >/dev/null 2>&1
-echo "-- the home screen after one pilgrim: [$(texts 03-after-add | cut -c1-700)]"
-echo "-- the numbers now: [$(numbers 03-after-add)]"
-shot 03-after-add
-
-say "4: force-stop, then vc71 over it, no uninstall"
-r "am force-stop $PKG" >/dev/null 2>&1
-sleep 3
-echo "-- the data before the upgrade:"
-r "find /data/data/$PKG -type f 2>/dev/null | sort" | sed 's/^/   /'
-HASH_BEFORE=$(r "find /data/data/$PKG -type f 2>/dev/null | sort | xargs -r md5sum 2>/dev/null | md5sum" | awk '{print $1}')
-echo "-- the inventory hash before: [$HASH_BEFORE]"
-adb install -r /tmp/ci/p71-signed.apk 2>&1 | tail -4
-echo "-- installed now: [$(r dumpsys package $PKG | grep -m1 -oE 'versionCode=[0-9]+ versionName=[^ ]+')]"
-echo "-- the data after the upgrade:"
-r "find /data/data/$PKG -type f 2>/dev/null | sort" | sed 's/^/   /'
-HASH_AFTER=$(r "find /data/data/$PKG -type f 2>/dev/null | sort | xargs -r md5sum 2>/dev/null | md5sum" | awk '{print $1}')
-echo "-- the inventory hash after: [$HASH_AFTER]"
-[ "$HASH_BEFORE" = "$HASH_AFTER" ] && echo '-- DATA SURVIVED: the same files, byte for byte' || echo '-- DATA CHANGED: the inventories differ'
-
-say "5: open vc71 on that data"
-launch 20
-echo "-- the window: [$(r dumpsys window | grep -m1 mCurrentFocus | tr -s ' ')]"
-dump 04-home-after >/dev/null 2>&1
-echo "-- the home screen, after the upgrade: [$(texts 04-home-after | cut -c1-700)]"
-echo "-- the numbers it shows: [$(numbers 04-home-after)]"
-shot 04-home-after
-
-say "6: open the pilgrim that was created"
-tap_pat 04-home-after 'Ahmed' any || echo '-- the pilgrim row was not found'
-sleep 5
-dump 05-pilgrim >/dev/null 2>&1
-echo "-- the pilgrim screen: [$(texts 05-pilgrim | cut -c1-700)]"
-shot 05-pilgrim
-
-say "7: what this run saw"
-for l in 01-home-before 02-add-form 02b-filled 03-after-add 04-home-after 05-pilgrim; do
-  [ -s "$OUT/shots/$l.png" ] && echo "-- $l: $(stat -c %s "$OUT/shots/$l.png") bytes" || echo "-- $l: NOT MEASURED"
+dump S1 >/dev/null 2>&1
+echo "-- after the settings tap: [$(texts S1 | cut -c1-700)]"
+if ! texts S1 | grep -qa 'نسخ احتياطي واستعادة'; then
+  tap_text S1 'نسخ احتياطي واستعادة' >/dev/null 2>&1 || echo "-- no «نسخ احتياطي واستعادة» on this screen"
+  sleep 4
+  dump S2 >/dev/null 2>&1
+  echo "-- the backup screen: [$(texts S2 | cut -c1-800)]"
+else
+  tap_text S1 'نسخ احتياطي واستعادة' >/dev/null 2>&1
+  sleep 4
+  dump S2 >/dev/null 2>&1
+  echo "-- the backup screen: [$(texts S2 | cut -c1-800)]"
+fi
+shot S2
+tap_text S2 'اعمل نسخة احتياطية|نسخة مشفّرة|إنشاء نسخة|حفظ نسخة مشفرة' >/dev/null 2>&1
+sleep 4
+dump S3 >/dev/null 2>&1
+echo "-- after asking for a backup: [$(texts S3 | cut -c1-700)]"
+echo "-- its text fields:"; nodes S3 | sed 's/^/   /'
+NF=$(nodes S3 | grep -c '^EDIT')
+echo "-- number of password fields: $NF"
+if [ "$NF" -ge 1 ]; then
+  fill_idx S3 0 "$PASSW"
+  [ "$NF" -ge 2 ] && fill_idx S3 1 "$PASSW"
+  dump S4 >/dev/null 2>&1
+  echo "-- after typing the password: [$(texts S4 | cut -c1-500)]"
+  tap_text S4 '^حفظ$|^إنشاء$|^تم$|^موافق$|^متابعة$|^اعمل$|^تأكيد$' >/dev/null 2>&1
+  sleep 5
+  dump S5 >/dev/null 2>&1
+  echo "-- after confirming the password: [$(texts S5 | cut -c1-700)]"
+  shot S5
+fi
+# a system save dialog (CREATE_DOCUMENT) may be the next screen; its own save button is what matters
+dump S6 >/dev/null 2>&1
+if texts S6 | grep -qaE 'SAVE|Save|حفظ|تنزيل|Downloads|التنزيلات'; then
+  echo "-- a system save dialog: [$(texts S6 | cut -c1-500)]"
+  shot S6-saf
+  tap_text S6 '^SAVE$|^Save$|^حفظ$|^OK$' >/dev/null 2>&1
+  sleep 6
+fi
+dump S7 >/dev/null 2>&1
+echo "-- where the app ended up: [$(texts S7 | cut -c1-700)]"
+shot S7
+echo "-- what the app wrote, looked for by name:"
+FOUND=$(r "find /sdcard /data/data/$PKG /data/media -name 'alnour-backup-*' -o -name '*.alnb' 2>/dev/null" | sort -u)
+echo "[$FOUND]"
+if [ -z "$FOUND" ]; then
+  echo "-- nothing by that name; anything new under the app's own dirs:"
+  r "ls -l /sdcard/Android/data/$PKG/files /sdcard/Download /data/data/$PKG/files 2>/dev/null" | tail -20
+fi
+i=0
+for f in $FOUND; do
+  i=$((i+1))
+  echo "-- file $i: $f"
+  echo "--   on the device: size=[$(r "stat -c %s '$f'")] sha256=[$(r "sha256sum '$f'" | cut -d' ' -f1)]"
+  adb exec-out cat "$f" > "/tmp/ci/export-$i.alnb" 2>/dev/null
+  echo "--   pulled: $(stat -c %s /tmp/ci/export-$i.alnb 2>/dev/null || echo 0) bytes sha256=[$(sha256sum /tmp/ci/export-$i.alnb 2>/dev/null | cut -d' ' -f1)]"
+  echo "--   B64 export-$i begin"; base64 -w 0 "/tmp/ci/export-$i.alnb" | fold -w 200 | sed "s/^/B64 export-$i /"; echo; echo "--   B64 export-$i end"
 done
-echo "-- every fatal line: [$(r logcat -d -v brief 2>/dev/null | grep -aE 'FATAL EXCEPTION|ANR in ' | tail -8 | tr '\n' '|' | head -c 800)]"
-echo '===== done ====='
+
+say "5: what this run saw"
+echo "-- the package: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+echo "-- crash entries for this package: [$(r "logcat -d -b crash" | grep -ac "Process: $PKG")]"
+echo "-- ANR lines for this package: [$(r "logcat -d" | grep -ac "ANR in $PKG")]"
+echo "-- the app's own lines about encryption or the database:"
+r "logcat -d" | grep -a 'alnour\|SQLCipher\|sqlcipher' | tail -15 | sed 's/^/   /'
+for f in "$OUT"/shots/*.png; do
+  [ -s "$f" ] && echo "-- $(basename "$f"): $(stat -c %s "$f") bytes" || echo "-- $(basename "$f"): NOT MEASURED"
+done
+say "done"
+exit 0
