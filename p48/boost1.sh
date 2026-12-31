@@ -224,6 +224,12 @@ echo "-- what is on the device: [$PKG] sha256=$(sha256sum /tmp/ci/app.apk | cut 
 case "$PKGINFO" in *versionCode=130*) echo "-- PASS: versionCode=130 is what is installed";; *) echo "-- FAIL: the install did not land on vc130 (read: [$PKGINFO])"; exit 1;; esac
 echo "-- the signer: [$(r "dumpsys package $PKG" | grep -aiE 'signatures' | head -1)]"
 r "pm grant $PKG android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1
+# the app asks the system to be exempt from battery optimisation; whitelisting it first means the
+# dialog never comes up and the screen behind it is the app, not com.android.settings
+echo "-- deviceidle whitelist: [$(r "dumpsys deviceidle whitelist +$PKG")]"
+r "appops set $PKG RUN_IN_BACKGROUND allow" >/dev/null 2>&1
+r "appops set $PKG RUN_ANY_IN_BACKGROUND allow" >/dev/null 2>&1
+r "cmd appops set $PKG REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ignore" >/dev/null 2>&1
 r "logcat -c" >/dev/null 2>&1
 
 say "2: it opens"
@@ -232,7 +238,9 @@ for i in 1 2 3 4 5; do
   dump B0-dlg >/dev/null 2>&1
   if texts B0-dlg | grep -qaE 'الجديد في|what.s new|السماح|Allow'; then
     echo "-- a card is up: [$(texts B0-dlg | cut -c1-200)]"
-    tap_text B0-dlg 'تم|حسناً|إغلاق|تخطي|بعدين|OK|Got it|Allow|السماح' >/dev/null 2>&1
+    tap_text B0-dlg '^Allow$|^السماح$|تم|حسناً|إغلاق|تخطي|بعدين|OK|Got it' >/dev/null 2>&1
+    sleep 2
+    tap_text B0-dlg '^Allow$|^السماح$|^OK$' >/dev/null 2>&1
     sleep 3
   else
     break
