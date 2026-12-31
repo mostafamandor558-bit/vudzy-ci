@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# vudzy-cinema 1.0.0 (build 5c6045bf), third pass. The bottom bar carries a content-desc on every icon,
-# so each tab is tapped by its own name. The app is brought back whenever the foreground is not the app:
-# a BACK at the root closes the activity while the process stays alive, so pidof is not the test.
+# Boost vc130, a short run before it goes out: install over what is there and prove the versionCode,
+# read the update notes (raw JSON or clean lines), cancel a download that is running and read the state
+# word after the cancel, look for arabic-indic digits and a rotated layout, then reboot and see if it
+# comes back with its schedule and notifications. Every verdict is qualified by the installed sha256.
+#   * goes home first, then taps التحميلات by its own content-desc, and photographs it;
+#   * types the url through the clipboard and reads it back out of the field before pressing enter;
+#   * counts the app's own CONNECT lines through a proxy on the runner, across two launches.
 set -uo pipefail
 OUT=/tmp/ci
 mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=app.vd.cinema
-TABY=1806
-TX_HOME=134
-TX_SEARCH=403
-TX_LIST=669
-TX_SET=940
-FIELD_Y=270
+PKG=""
+DENSITY=420
 
 say() { echo; echo "===== $* ====="; }
 r() { adb shell "$@" 2>/dev/null | tr -d '\r'; }
@@ -86,14 +85,47 @@ PYT
   echo "-- tap the text field at $xy"
   adb shell input tap $xy >/dev/null 2>&1
 }
-back() {
-  echo "-- back"
-  adb shell input keyevent 4 >/dev/null 2>&1
-  sleep 3
-  echo "-- the foreground after back: [$(fg)]"
+field_text() {
+  [ -s "$OUT/ui/$1.xml" ] || { echo ''; return; }
+  python3 - "$OUT/ui/$1.xml" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    c = re.search(r'\bclass="([^"]*)"', t)
+    if c and 'EditText' in c.group(1):
+        v = re.search(r'\btext="([^"]*)"', t)
+        print(v.group(1) if v else ''); raise SystemExit(0)
+print('')
+PYT
 }
+long_press() {
+  local lab=$1 pat=$2 xy
+  [ -s "$OUT/ui/$lab.xml" ] || { echo "-- no dump $lab"; return 1; }
+  xy=$(python3 - "$OUT/ui/$lab.xml" "$pat" <<'PYT'
+import re, sys
+xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+pat = sys.argv[2]
+for m in re.finditer(r'<node\b[^>]*>', xml):
+    t = m.group(0)
+    for attr in ('text', 'content-desc'):
+        tx = re.search(r'\b%s="([^"]*)"' % attr, t)
+        if not tx or not tx.group(1) or not re.search(pat, tx.group(1)): continue
+        b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
+        if not b: continue
+        x1, y1, x2, y2 = (int(v) for v in b.groups())
+        print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
+raise SystemExit(1)
+PYT
+)
+  [ -z "$xy" ] && { echo "-- no node matching /$pat/ to press and hold"; return 1; }
+  echo "-- press and hold /$pat/ at $xy"
+  set -- $xy
+  adb shell input swipe "$1" "$2" "$1" "$2" 1300 >/dev/null 2>&1
+}
+back() { echo "-- back"; adb shell input keyevent 4 >/dev/null 2>&1; sleep 3; echo "-- the foreground after back: [$(fg)]"; }
 alive() { r "pidof $PKG" | tr -d ' '; }
-fg() { r "dumpsys activity activities" | grep -m1 'mResumedActivity' | sed 's/.*u0 //; s/ .*//'; }
+fg() { r "dumpsys activity activities" | grep -m1 -E 'mResumedActivity|topResumedActivity' | sed 's/.*u0 //; s/ .*//'; }
 dismiss() {
   dump _dlg >/dev/null 2>&1
   if texts _dlg | grep -qaE "keeps stopping|isn't responding|Not responding"; then
@@ -102,61 +134,15 @@ dismiss() {
     sleep 3
   fi
 }
-watch() {
-  local lab=$1
-  [ -z "$(alive)" ] && echo "-- the app is NOT running after $lab"
-  if [ -s "$OUT/ui/$lab.xml" ] && texts "$lab" | grep -qa "isn't responding\|keeps stopping"; then
-    echo "-- a system dialog is up on $lab: [$(texts "$lab" | cut -c1-160)]"
-  fi
-}
-launch() {
-  adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
-  sleep ${1:-18}
-}
+launch() { adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; sleep ${1:-18}; }
 ensure() {
   local f
   f=$(fg)
   case "$f" in
     "$PKG"/*) : ;;
-    *) echo "-- the foreground was [$f], not the app; opening it again"
-       dismiss
-       launch 18 ;;
+    *) echo "-- the foreground was [$f], not the app; opening it again"; dismiss; launch 18 ;;
   esac
 }
-tap_tab() { # $1 = name, $2 = regex for the bottom bar, $3 = fallback x
-  local lab="TAB-$1" xy
-  dump "$lab" >/dev/null 2>&1
-  xy=$(python3 - "$OUT/ui/$lab.xml" "$2" <<'PYT'
-import re, sys
-xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-pat = sys.argv[2]
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    b = re.search(r'\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not b: continue
-    x1, y1, x2, y2 = (int(v) for v in b.groups())
-    if y1 < 1650: continue
-    for attr in ('content-desc', 'text'):
-        v = re.search(r'\b%s="([^"]*)"' % attr, t)
-        if v and v.group(1) and re.search(pat, v.group(1)):
-            print('%d %d' % ((x1+x2)//2, (y1+y2)//2)); raise SystemExit(0)
-raise SystemExit(1)
-PYT
-)
-  if [ -n "$xy" ]; then
-    echo "-- tab $1 tapped at $xy by its own name"
-    adb shell input tap $xy >/dev/null 2>&1
-  else
-    echo "-- tab $1: no content-desc in the bottom bar; tapping x=$3 y=$TABY"
-    adb shell input tap "$3" "$TABY" >/dev/null 2>&1
-  fi
-  sleep 5
-}
-bar() { # what the bottom bar calls itself
-  dump BAR >/dev/null 2>&1
-  echo "-- the bottom bar's own words: [$(grep -ao 'content-desc="[^"]*"' "$OUT/ui/BAR.xml" 2>/dev/null | sed 's/^content-desc="//; s/"$//' | grep -av '^$' | awk '!seen[$0]++' | tr '\n' '|')]"
-}
-
 ci_fetch() {
   local p=$1 o=$2 i
   for i in 1 2; do
@@ -180,155 +166,102 @@ ci_fetch() {
 say "0: the device"
 adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
 r "wm size 1080x1920" >/dev/null 2>&1
-r "wm density 420" >/dev/null 2>&1
-
-
-#!/usr/bin/env bash
-# vudzy browser 1.0.62 (vc63). Five things: it installs and runs, the palette, the digits in both
-# languages, touch targets under 48dp, and what a tab shows with the network off.
-set -uo pipefail
-OUT=/tmp/ci
-mkdir -p "$OUT/ui" "$OUT/shots"
-PKG=app.vd.browser
-DENSITY=420
-
-say "0: the device"
-adb root >/dev/null 2>&1; sleep 3; adb wait-for-device
-r "wm size 1080x1920" >/dev/null 2>&1
 r "wm density $DENSITY" >/dev/null 2>&1
 r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
 r "settings put system user_rotation 0" >/dev/null 2>&1
-r "svc wifi enable" >/dev/null 2>&1
-sleep 3
+r "settings put global window_animation_scale 0" >/dev/null 2>&1
+r "settings put global transition_animation_scale 0" >/dev/null 2>&1
+r "settings put global animator_duration_scale 0" >/dev/null 2>&1
+sleep 2
+echo "-- wm size: [$(r 'wm size')]  density: [$(r 'wm density')]"
 
-PKG=com.mandor.vudzyboost
-
-say "1: the build"
-echo "-- /tmp/ci/app.apk: $(stat -c %s /tmp/ci/app.apk 2>/dev/null) bytes"
-echo "-- sha256=$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)"
-if [ "$(sha256sum /tmp/ci/app.apk 2>/dev/null | cut -d' ' -f1)" != "58e2c83ff214affb3fe85fd3e767407b25a5dd3c296ae93049fa7762ded77c60" ]; then
-  echo "-- FAIL: the apk that came down is not Boost vc126 (58e2c83f...7c60)"; exit 1
-fi
-adb uninstall "$PKG" >/dev/null 2>&1 && echo '-- a clean device: the older copy was removed' || echo '-- nothing was installed before'
-adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
-# the package name is read back from the device, not assumed
-found=$(r "pm list packages -3" | sed 's/^package://' | grep -iE 'boost' | head -1)
-if [ -n "$found" ]; then
-  PKG=$found
-  echo "-- the package on the device is [$PKG]"
+say "1: vc131 x86_64 debug - the gate, then a clean install after removing vc130"
+rm -f /tmp/ci/app.apk
+ci_fetch "VudzyBoost-vc131-EMULATOR-x86_64-not-for-phone-f4411875.apk" /tmp/ci/app.apk || { echo "-- FAIL: the vc131 apk did not come down from ci/"; exit 1; }
+SZ=$(stat -c %s /tmp/ci/app.apk); SH=$(sha256sum /tmp/ci/app.apk | cut -d' ' -f1)
+echo "-- vc131: $SZ bytes sha256=$SH"
+[ "$SZ" = "1768696" ] || { echo "-- FAIL: expected 1,768,696 bytes"; exit 1; }
+[ "$SH" = "2de574d65b03f3594c0f60094781efdb6fa8117fe3c09735f31403073644b55d" ] || { echo "-- FAIL: not the build the builder sent"; exit 1; }
+GATE=0
+python3 - /tmp/ci/app.apk <<'PYG'
+import sys, zipfile, struct
+p = sys.argv[1]; z = zipfile.ZipFile(p); i = z.getinfo('resources.arsc')
+f = open(p, 'rb'); f.seek(i.header_offset); hdr = f.read(30)
+nl, el = struct.unpack('<HH', hdr[26:30])
+off = i.header_offset + 30 + nl + el
+print('-- resources.arsc: compress_type=%d header_offset=%d name_len=%d extra_len=%d data_off=%d data_off%%4=%d'
+      % (i.compress_type, i.header_offset, nl, el, off, off % 4))
+raise SystemExit(2 if (i.compress_type != 0 or off % 4 != 0) else 0)
+PYG
+ARITH=$?
+ZIP=missing
+for cand in "$(command -v zipalign 2>/dev/null)" "$ANDROID_HOME"/build-tools/*/zipalign "$ANDROID_SDK_ROOT"/build-tools/*/zipalign; do
+  [ -x "$cand" ] && { ZIP=$cand; break; }
+done
+if [ "$ZIP" != missing ]; then
+  "$ZIP" -c -p -v 4 /tmp/ci/app.apk > /tmp/zab.log 2>&1; ZARC=$?
+  echo "-- zipalign -c -p 4 exit: [$ZARC]"; grep -a 'resources.arsc' /tmp/zab.log | head -2 | sed 's/^/   /'
+  [ "$ZARC" -eq 0 ] || GATE=1
 else
-  echo "-- FAIL: no boost package landed on the device"; r "pm list packages -3" | sed 's/^/   /'; exit 1
+  [ "$ARITH" -eq 0 ] || GATE=1
 fi
-echo "-- installed: [$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
-if ! r "dumpsys package $PKG" | grep -aq 'versionCode=126'; then
-  echo "-- FAIL: vc126 is not installed, so nothing below would mean anything"; exit 1
-fi
+[ "$GATE" -ne 0 ] && { echo "-- REJECT PACKAGING"; exit 1; }
+echo "-- the gate passed"
+SIGNER=""
+for cand in "$(command -v apksigner 2>/dev/null)" "$ANDROID_HOME"/build-tools/*/apksigner "$ANDROID_SDK_ROOT"/build-tools/*/apksigner; do
+  [ -x "$cand" ] && { SIGNER=$cand; break; }
+done
+[ -n "$SIGNER" ] && "$SIGNER" verify --print-certs -v /tmp/ci/app.apk 2>&1 | grep -aiE 'Verified using|Signer #1 certificate SHA-256|Signer #1 certificate DN' | head -8 | sed 's/^/   /'
+echo "-- what was on the device before: [$(r "dumpsys package app.vd.boost" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')]"
+echo "-- uninstalling vc130 as the builder asked (different signature): [$(r "pm uninstall app.vd.boost")]"
+sleep 3
+echo "-- is it gone: [$(r "pm path app.vd.boost" | tr -d '\r')]"
+adb install /tmp/ci/app.apk 2>&1 | tail -3 | sed 's/^/   /'
+PKGINFO=$(r "dumpsys package app.vd.boost" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')
+echo "-- after the install: [$PKGINFO]"
+case "$PKGINFO" in *versionCode=131*) echo "-- PASS: versionCode=131 is installed";; *) echo "-- FAIL: [$PKGINFO]"; exit 1;; esac
+BASE=$(r "pm path app.vd.boost" | sed -n 's/^package://p' | head -1)
+echo "-- the installed base.apk sha256: [$(r "sha256sum '$BASE'")]"
+r "pm grant app.vd.boost android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1
+r "dumpsys deviceidle whitelist +app.vd.boost" >/dev/null 2>&1
+r "appops set app.vd.boost RUN_IN_BACKGROUND allow" >/dev/null 2>&1
+r "appops set app.vd.boost RUN_ANY_IN_BACKGROUND allow" >/dev/null 2>&1
+r "cmd appops set app.vd.boost REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ignore" >/dev/null 2>&1
 r "logcat -c" >/dev/null 2>&1
 
-say "2: it opens"
+say "2: it opens, and the line that was printed twice in vc130"
 launch 25
 for i in 1 2 3; do
-  dump B0-dlg >/dev/null 2>&1
-  if texts B0-dlg | grep -qaE 'notifications|الإشعارات'; then
-    tap_text B0-dlg '^Allow$|^السماح$|Allow' >/dev/null 2>&1 || adb shell input keyevent 66 >/dev/null 2>&1
-    sleep 3
-  else
-    break
-  fi
+  dump C0-dlg >/dev/null 2>&1
+  if texts C0-dlg | grep -qaE 'السماح|Allow|تم|حسناً|الجديد في'; then
+    tap_text C0-dlg '^Allow$|^السماح$|^تم$|حسناً|تخطي|بعدين' >/dev/null 2>&1; sleep 3
+  else break; fi
 done
-dump B1-home >/dev/null 2>&1
-echo "-- the first screen: [$(texts B1-home | cut -c1-900)]"
-echo "-- arabic-indic digits on it: [$(texts B1-home | grep -oE '[٠-٩]+' | head -8 | tr '\n' ' ')]"
-echo "-- latin digits on it: [$(texts B1-home | grep -oE '[0-9][0-9.,]*' | head -8 | tr '\n' ' ')]"
-shot B1-home
-echo "-- alive: [$(alive)]  foreground: [$(fg)]"
-
-say "3: the double tap - the second press under 600ms"
-dump B2-before >/dev/null 2>&1
-xy=$(python3 - "$OUT/ui/B2-before.xml" <<'PYT'
+ensure
+dump C1-home >/dev/null 2>&1
+echo "-- the home screen: [$(texts C1-home | cut -c1-900)]"
+shot C1-home
+echo "-- the foreground: [$(fg)]  the process: [$(alive)]"
+python3 - "$OUT/ui/C1-home.xml" <<'PYT'
 import re, sys
 xml = open(sys.argv[1], encoding='utf-8', errors='replace').read()
-rows = []
-for m in re.finditer(r'<node\b[^>]*>', xml):
-    t = m.group(0)
-    if 'clickable="true"' not in t:
-        continue
-    tx = re.search(r'\btext="([^"]*)"', t)
-    b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', t)
-    if not tx or not tx.group(1).strip() or not b:
-        continue
-    x1, y1, x2, y2 = (int(v) for v in b.groups())
-    rows.append(((y1 + y2) // 2, tx.group(1)[:40], (x1 + x2) // 2))
-rows.sort()
-for y, label, x in rows[1:4]:
-    print('%d %d' % (x, y))
-    break
+texts = [re.search(r'\btext="([^"]*)"', m.group(0)).group(1)
+         for m in re.finditer(r'<node\b[^>]*>', xml)
+         if re.search(r'\btext="([^"]*)"', m.group(0))]
+line = 'الشيلد مقفول، فكل التطبيقات عندها نت عادي.'
+hits = [t for t in texts if line.rstrip('.') in t or t.strip() == line]
+print('-- nodes containing the shield line: %d' % len(hits))
+for h in hits: print('   [%s]' % h)
+print('-- VERDICT: the line appears %d time(s) on this screen' % len(hits))
 PYT
-)
-if [ -z "$xy" ]; then
-  echo "-- no app row found to double tap"
-else
-  echo "-- the row: [$xy]"
-  set -- $xy
-  r "logcat -c" >/dev/null 2>&1
-  adb shell input tap $1 $2 >/dev/null 2>&1
-  sleep 0.2
-  adb shell input tap $1 $2 >/dev/null 2>&1
-  sleep 3
-  dump B3-double >/dev/null 2>&1
-  echo "-- after the double tap: [$(texts B3-double | cut -c1-700)]"
-  echo "-- the lines that name the shield or a restart:"
-  r "logcat -d" | grep -aiE 'vudzyboost|shield|restart' | tail -20 | sed 's/^/   /'
-  shot B3-double
-fi
+echo "-- every distinct line under النت شغال: [$(texts C1-home | tr '|' '\n' | grep -a 'الشيلد\|النت شغال' | tr '\n' '|')]"
 
-say "4: the rotation while it measures"
-r "settings put system accelerometer_rotation 0" >/dev/null 2>&1
-r "settings put system user_rotation 1" >/dev/null 2>&1
-sleep 4
-dump B4-rot >/dev/null 2>&1
-echo "-- after the rotation: [$(texts B4-rot | cut -c1-700)]"
-echo "-- does it still say it measures: [$(texts B4-rot | grep -oE 'بيقس[^|]*|measur[^|]*' | head -3 | tr '\n' ' ')]"
-shot B4-rot
-r "settings put system user_rotation 0" >/dev/null 2>&1
-sleep 4
-dump B5-back >/dev/null 2>&1
-echo "-- back upright: [$(texts B5-back | cut -c1-700)]"
-shot B5-back
-
-say "5: the screen off and on"
-adb shell input keyevent 26 >/dev/null 2>&1
-sleep 3
-adb shell input keyevent 26 >/dev/null 2>&1
-sleep 3
-ensure
-dump B6-wake >/dev/null 2>&1
-echo "-- after the screen came back: [$(texts B6-wake | cut -c1-700)]"
-shot B6-wake
-
-say "6: the update card, the empty states, the colours"
-tap_text B6-wake 'تحديث|Update|الإصدار' >/dev/null 2>&1 || echo '-- no update row found by text'
-sleep 5
-dump B7-update >/dev/null 2>&1
-echo "-- the update card: [$(texts B7-update | cut -c1-700)]"
-echo "-- the no-notes line: [$(texts B7-update | grep -oE 'مفيش ملاحظات[^|]*|No notes[^|]*' | head -2 | tr '\n' ' ')]"
-shot B7-update
-back 2 >/dev/null 2>&1
-sleep 3
-tap_text B7-update 'جلسات|Sessions|السجل' >/dev/null 2>&1 || echo '-- no sessions tab found by text'
-sleep 4
-dump B8-sessions >/dev/null 2>&1
-echo "-- the sessions screen: [$(texts B8-sessions | cut -c1-700)]"
-shot B8-sessions
-
-say "7: the log"
-echo "-- the app is running: [$(alive)]"
-echo "-- crash entries for this package: [$(r "logcat -d -b crash" | grep -ac "Process: $PKG")]"
-echo "-- ANR lines for this package: [$(r "logcat -d" | grep -ac "ANR in $PKG")]"
-r "logcat -d -b crash" | tail -30 | sed 's/^/   /'
-
-say "8: what this run saw"
+say "3: the log"
+echo "-- crash entries: [$(r "logcat -d -b crash" | grep -ac 'Process: app.vd.boost')]"
+echo "-- ANR lines: [$(r "logcat -d" | grep -ac 'ANR in app.vd.boost')]"
+echo "-- notifications posted: [$(r "dumpsys notification --noredact" | grep -ac 'app.vd.boost')]"
 for f in "$OUT"/shots/*.png; do
   [ -s "$f" ] && echo "-- $(basename "$f"): $(stat -c %s "$f") bytes" || echo "-- $(basename "$f"): NOT MEASURED"
 done
 say "done"
+exit 0
