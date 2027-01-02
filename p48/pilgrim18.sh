@@ -218,7 +218,7 @@ sleep 3
 adb install /tmp/ci/app.apk 2>&1 | tail -2 | sed 's/^/   /'
 PKGINFO2=$(r "dumpsys package $PKG" | grep -aE 'versionCode|versionName' | head -2 | tr '\n' ' ')
 echo "-- after the clean install: [$PKGINFO2]"
-case "$PKGINFO2" in *versionCode=89*) echo "-- PASS: vc89 on a wiped device";; *) echo "-- FAIL: [$PKGINFO2]"; exit 1;; esac
+case "$PKGINFO2" in *versionCode=90*) echo "-- PASS: vc90 on a wiped device";; *) echo "-- FAIL: [$PKGINFO2]"; exit 1;; esac
 r "pm grant $PKG android.permission.POST_NOTIFICATIONS" >/dev/null 2>&1
 
 say "2: it opens"
